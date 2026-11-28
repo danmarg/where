@@ -884,6 +884,23 @@ class LocationSyncServiceTests: XCTestCase {
         XCTAssertTrue(service.isRapidPolling())
     }
 
+    func testOnlyBackgroundCountsAsNotForeground() {
+        XCTAssertTrue(LocationSyncService.isForeground(.active))
+        XCTAssertTrue(LocationSyncService.isForeground(.inactive))
+        XCTAssertFalse(LocationSyncService.isForeground(.background))
+    }
+
+    func testBecomingActiveShowsTheAppWithoutAScenePhaseChange() async throws {
+        // A launch gets no scenePhase change for its first activation, only UIKit's notification.
+        service.leftActiveAt = Date()
+        mockLocationProvider.appVisibleCalls = []
+
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+
+        XCTAssertEqual(mockLocationProvider.appVisibleCalls.last, true)
+        XCTAssertNil(service.leftActiveAt)
+    }
+
     func testInviteSheetRapidPollingIsBoundedAfterBackgroundRelaunch() async throws {
         // Relaunched into the background (significant-change wake): no .background scene phase was
         // ever seen, so the window must already run from process start rather than be unbounded.

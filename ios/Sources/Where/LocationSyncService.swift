@@ -116,10 +116,10 @@ final class LocationSyncService: ObservableObject {
     var isInviteActive: Bool { isInviteSheetShowing }
     var skipUpdateVisibleUsers: Bool = false
 
-    /// When the app last left (or, until it first becomes active, started outside) the foreground; nil
-    /// while active. Stamped at init when not in the foreground so a relaunch into the background (significant-change
-    /// wake) has its invite-sheet rapid-poll window bounded like PollPolicy's `backgroundedAtMs`; a
-    /// foreground launch is covered by `isInForeground()`. Internal for testing.
+    /// When the app last entered (or started in) the background; nil otherwise. Stamped at init when
+    /// not in the foreground so a relaunch into the background (significant-change wake) has its
+    /// invite-sheet rapid-poll window bounded like PollPolicy's `backgroundedAtMs`; cleared when the
+    /// app becomes active. Internal for testing.
     var leftActiveAt: Date?
     var lastRapidPollTrigger: Date = Date(timeIntervalSince1970: 0)  // internal for testing
     var lastPollTime: Date = Date(timeIntervalSince1970: 0)  // internal for testing
@@ -132,7 +132,11 @@ final class LocationSyncService: ObservableObject {
     var pollWatchdogTimeout: Duration = .seconds(90)  // internal for testing
     var isPollInFlight: Bool { inFlightPollToken != nil }  // internal for testing
     /// Overridable in tests to simulate foreground/background without UIKit.
-    var isInForeground: @MainActor () -> Bool = { UIApplication.shared.applicationState == .active }
+    var isInForeground: @MainActor () -> Bool = {
+        LocationSyncService.isForeground(UIApplication.shared.applicationState)
+    }
+    /// `.inactive` (Notification Center, the app switcher, a system alert) is still on screen.
+    nonisolated static func isForeground(_ state: UIApplication.State) -> Bool { state != .background }
     // Poll cadence (2 s rapid / 10 s foreground / 5 min background while sharing / 30 min ack-only
     // maintenance) and the rapid-mode windows live in the shared PollPolicy; see targetPollInterval().
     // The background cadence is only actually enforced by a running timer while foregrounded (see
@@ -409,12 +413,20 @@ final class LocationSyncService: ObservableObject {
             }
         }
         pathMonitor.start(queue: monitorQueue)
-        // The scene-phase onChange doesn't fire for the initial .active, so stamp here only when not
-        // in the foreground (a background relaunch); a foreground start is measured from the first real backgrounding.
+        // Stamped for a relaunch into the background, which may never become active.
         leftActiveAt = isInForeground() ? nil : Date()
-        // WhereApp's scenePhase handler doesn't fire for the initial phase, so tell the provider
-        // here (a launch straight into the foreground never gets onForegroundEntry).
         self.locationProvider.setAppVisible(isInForeground())
+        // A launch can't rely on the state read above (no scene may be active yet) or on a
+        // scene-phase change for the first activation, so also follow UIKit's own notification.
+        NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
+            .sink { [weak self] _ in self?.appDidBecomeActive() }
+            .store(in: &visibleUsersCancellables)
+    }
+
+    /// The app is on screen. Runs on every activation, the first included, and is safe to repeat.
+    private func appDidBecomeActive() {
+        locationProvider.setAppVisible(true)
+        leftActiveAt = nil
     }
 
     func setDisplayName(name: String) {
@@ -665,8 +677,7 @@ final class LocationSyncService: ObservableObject {
     }
 
     func onForegroundEntry() {
-        locationProvider.setAppVisible(true)
-        leftActiveAt = nil
+        appDidBecomeActive()
         guard databaseOpenError == nil else { return }
         // Reset lastPollTime to .distantPast so tick() bypasses its interval guard and fires
         // a poll immediately. A stuck isPollInFlight is handled by pollAll()'s watchdog task.
@@ -739,9 +750,9 @@ final class LocationSyncService: ObservableObject {
     }
 
     /// Feeds the shared PollPolicy this service's inputs (all stamped as Dates, converted to epoch
-    /// ms on one clock). `leftActiveAt` is stamped at process start and on the .background scene
-    /// phase (not .inactive blips) and cleared on .active; nil with the app not in the foreground
-    /// is not "visible". A zero `lastRapidPollTrigger` means "never".
+    /// ms on one clock). `leftActiveAt` is stamped on a background start and on the .background
+    /// scene phase, and cleared on activation; nil with the app in the background is not
+    /// "visible". `.inactive` counts as foreground. A zero `lastRapidPollTrigger` means "never".
     @MainActor
     func isRapidPolling() -> Bool {
         func ms(_ date: Date) -> Int64 { Int64(date.timeIntervalSince1970 * 1000) }
