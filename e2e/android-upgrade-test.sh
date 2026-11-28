@@ -41,6 +41,11 @@ fixes() {
   [ "$FLAVOR" = fdroid ] || return 0
   "$@"
 }
+# passed <message> [<gms message>]: reports a passed step. The second says what gms really checked,
+# where the checks that need a fix were skipped.
+passed() {
+  [ "$FLAVOR" = gms ] && [ -n "$2" ] && echo "✓ $2" || echo "✓ $1"
+}
 ABI=${ABI:-x86_64}
 TEST_STATUS=failed
 cleanup() {
@@ -297,7 +302,8 @@ retry 60 friend_count_is 1 || fail "the app did not record the friend"
 fixes move_and_publish 52.53 || fail "CLI never received a location from the baseline app"
 cli alice send 48.137 11.575 --force | grep -q successfully || fail "CLI send failed"
 retry 60 app_has_lat 48.137 || fail "baseline app never received the CLI's location"
-echo "✓ Baseline app paired and received the CLI's location$([ "$FLAVOR" = fdroid ] && echo ", and sent its own")"
+passed "Baseline app paired, received the CLI's location and sent its own" \
+  "Baseline app paired and received the CLI's location (its sends not checked: gms)"
 
 log "Upgrade to HEAD in place"
 cli alice poll --once >/dev/null # drain, so a location seen below came from the upgraded app
@@ -310,11 +316,12 @@ retry 60 app_has_lat 48.208 || fail "upgraded app never received the CLI's locat
 # Any location, not a new position: the app may come back up stationary, heartbeating its
 # cached fix. The next step checks a move.
 fixes retry 180 cli_got_any_location || fail "CLI never received a location from the upgraded app"
-echo "✓ Upgrade kept the friend and session"
+passed "Upgrade kept the friend and session" \
+  "Upgrade kept the friend, and it still receives (its sends not checked: gms)"
 
 log "The upgraded app publishes where it moved to"
 fixes move_and_publish 52.58 || fail "CLI never received the position the upgraded app moved to"
-echo "✓ Upgraded app sends its new position"
+passed "Upgraded app sends its new position" "Nothing checked: the new position (gms)"
 
 # The server goes dark (timeouts, state kept) while the app moves and accepts a new invite from a
 # second CLI identity. Once it's back, both the queued key exchange and new positions get through.
@@ -334,7 +341,8 @@ fixes eval 'for _ in $(seq 1 8); do move_without_check 52.71; done'
 thaw_server
 retry 240 cli_bob_established || fail "the key exchange queued during the outage never reached the CLI"
 fixes feed_until_cli_gets 240 52.71 || fail "no location got through after the outage"
-echo "✓ Outage: queued pairing and new positions delivered afterwards"
+passed "Outage: queued pairing and new positions delivered afterwards" \
+  "Outage: queued pairing delivered afterwards (positions not checked: gms)"
 
 log "A killed app process comes back and keeps sending"
 PID=$(app_pid)
@@ -342,7 +350,7 @@ adb shell su 0 kill -9 "$PID"
 cli alice poll --once >/dev/null
 retry 180 app_restarted_since "$PID" || fail "the app was not restarted after its process was killed"
 fixes feed_until_cli_gets 240 52.72 || fail "no location after the app process was killed"
-echo "✓ Process death: restarted$([ "$FLAVOR" = fdroid ] && echo " and sending")"
+passed "Process death: restarted and sending" "Process death: restarted (sends not checked: gms)"
 
 # Doze and reboot take ~5 min each; E2E_QUICK skips them for quicker runs on PRs and on demand.
 if [ -n "$E2E_QUICK" ] || [ "$FLAVOR" = gms ]; then
@@ -424,7 +432,8 @@ fixes retry 30 location_listening || fail "the app isn't listening for location 
 maestro_flow android/pause.yaml
 fixes retry 30 location_not_listening || fail "the app still listens for location after pausing"
 fixes assert_no_sends_while_paused
-echo "✓ Pause stops location updates and sending"
+passed "Pause stops location updates and sending" \
+  "Paused through the UI (location updates and sends not checked: gms)"
 
 # #481: paused and in the background, there's no foreground service (or its notification); the
 # WorkManager worker polls instead, so a friend's messages still get through and are acked.
@@ -474,8 +483,8 @@ toggle_friend_pause Bob Pause
 cli alice poll --once >/dev/null
 cli bob poll --once >/dev/null
 fixes feed_until_cli_gets 240 52.77 || fail "the unpaused friend stopped receiving"
-cli_got_nothing bob || fail "a location was sent to the paused friend"
-echo "✓ Per-friend pause"
+fixes cli_got_nothing bob || fail "a location was sent to the paused friend"
+passed "Per-friend pause" "Paused one friend through the UI (sends not checked: gms)"
 
 log "A removed friend stops receiving; the others don't"
 toggle_friend_pause Bob Resume
@@ -484,8 +493,8 @@ retry 30 friend_count_is 1 || fail "the friend wasn't removed"
 cli alice poll --once >/dev/null
 cli bob poll --once >/dev/null
 fixes retry 240 feed_and_check_bob 52.78 || fail "the remaining friend stopped receiving"
-cli_got_nothing alice || fail "a location was sent to the removed friend"
-echo "✓ Friend removal"
+fixes cli_got_nothing alice || fail "a location was sent to the removed friend"
+passed "Friend removal" "Friend removed (sends not checked: gms)"
 
 # Revoking a runtime permission kills the app's process.
 log "With location permission revoked nothing is sent; once granted again, sharing resumes"
@@ -494,14 +503,15 @@ for p in ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION ACCESS_BACKGROUND_LOCATION;
 done
 cli bob poll --once >/dev/null
 fixes eval 'for _ in $(seq 1 8); do move_without_check 52.79; done'
-cli_got_nothing bob || fail "a location was sent without location permission"
+fixes cli_got_nothing bob || fail "a location was sent without location permission"
 for p in ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION ACCESS_BACKGROUND_LOCATION; do
   adb shell pm grant "$PKG" "android.permission.$p"
 done
 maestro_flow android/launch.yaml
 friend_count_is 1 || fail "the app lost its friend across the permission change"
 fixes retry 240 feed_and_check_bob 52.81 || fail "sharing didn't resume after location permission was granted again"
-echo "✓ Permission revoked and restored"
+passed "Permission revoked and restored" \
+  "Permission revoked and restored, friend kept (sends not checked: gms)"
 
 TEST_STATUS=passed
 echo ""
