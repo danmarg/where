@@ -11,12 +11,16 @@ import app.cash.sqldelight.db.SqlPreparedStatement
 class FailingSqlDriver(private val delegate: SqlDriver) : SqlDriver by delegate {
     var failOn: String? = null
 
+    /** Every statement containing one of these throws, until cleared. */
+    var alwaysFailOn: List<String> = emptyList()
+
     override fun execute(
         identifier: Int?,
         sql: String,
         parameters: Int,
         binders: (SqlPreparedStatement.() -> Unit)?,
     ): QueryResult<Long> {
+        alwaysFailOn.firstOrNull { sql.contains(it) }?.let { throw IllegalStateException("injected failure on: $it") }
         val pattern = failOn
         if (pattern != null && sql.contains(pattern)) {
             failOn = null
