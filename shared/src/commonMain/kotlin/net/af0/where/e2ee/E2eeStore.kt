@@ -176,6 +176,10 @@ internal class E2eeStore(
 
     suspend fun listFriends(): List<FriendEntry> = storeLock.withLock { friends.values.toList() }
 
+    /**
+     * Best effort, and never throws: callers report failures with it, usually of this same database,
+     * and Swift calls it without `try`. If the write fails the event is only kept in memory.
+     */
     fun addDiagnosticEvent(
         rawMessage: String,
         coalesceKey: String? = null,
@@ -185,20 +189,31 @@ internal class E2eeStore(
         // read/delete capabilities.
         val message = redactSecrets(rawMessage)
         val t = currentTimeSeconds()
-        val latest = if (coalesceKey != null) database.diagnosticEventsQueries.getLatestEvent().executeAsOneOrNull() else null
-        if (coalesceKey != null && latest != null && latest.message.startsWith(coalesceKey)) {
-            val coalesced = coalesceMessage(latest.message, message, coalesceKey)
-            database.diagnosticEventsQueries.updateEvent(ts = t, message = coalesced, id = latest.id)
-            val formatted = "${TimeSource.formatLocalTime(t)} $coalesced"
-            _diagnosticLog.update { current ->
-                if (current.isEmpty()) listOf(formatted) else listOf(formatted) + current.drop(1)
+        try {
+            val latest = if (coalesceKey != null) database.diagnosticEventsQueries.getLatestEvent().executeAsOneOrNull() else null
+            if (coalesceKey != null && latest != null && latest.message.startsWith(coalesceKey)) {
+                val coalesced = coalesceMessage(latest.message, message, coalesceKey)
+                database.diagnosticEventsQueries.updateEvent(ts = t, message = coalesced, id = latest.id)
+                val formatted = "${TimeSource.formatLocalTime(t)} $coalesced"
+                _diagnosticLog.update { current ->
+                    if (current.isEmpty()) listOf(formatted) else listOf(formatted) + current.drop(1)
+                }
+            } else {
+                database.diagnosticEventsQueries.insertEvent(ts = t, message = message)
+                database.diagnosticEventsQueries.pruneOldEvents(MAX_DIAGNOSTIC_EVENTS.toLong())
+                logDiagnostic(t, message)
             }
-        } else {
-            database.diagnosticEventsQueries.insertEvent(ts = t, message = message)
-            database.diagnosticEventsQueries.pruneOldEvents(MAX_DIAGNOSTIC_EVENTS.toLong())
-            val formatted = "${TimeSource.formatLocalTime(t)} $message"
-            _diagnosticLog.update { current -> (listOf(formatted) + current).take(MAX_DIAGNOSTIC_EVENTS) }
+        } catch (_: Exception) {
+            logDiagnostic(t, message)
         }
+    }
+
+    private fun logDiagnostic(
+        t: Long,
+        message: String,
+    ) {
+        val formatted = "${TimeSource.formatLocalTime(t)} $message"
+        _diagnosticLog.update { current -> (listOf(formatted) + current).take(MAX_DIAGNOSTIC_EVENTS) }
     }
 
     private fun coalesceMessage(

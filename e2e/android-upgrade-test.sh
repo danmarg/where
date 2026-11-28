@@ -9,18 +9,43 @@
 # per-friend pause and friend removal affect only that friend; with location permission revoked
 # nothing is sent, and sharing resumes once it's granted again.
 #
-# Uses minified release builds of the fdroid flavor: it reads the platform GPS/network providers,
-# which emulator test providers drive directly. The gms flavor's fused location runs inside Play
-# services, which on a fresh emulator restarts itself mid-test and drops or never delivers test
-# fixes. Upgrade-relevant code (shared, database, E2EE, invites, pause, backup rules) is the same
-# in both flavors. Runs against a booted emulator (google_apis image, which has su).
+# Uses minified release builds of the fdroid flavor by default: it reads the platform GPS/network
+# providers, which emulator test providers drive directly. The gms flavor's fused location runs
+# inside Play services, which on a fresh emulator restarts itself mid-test and drops or never
+# delivers test fixes. With E2E_FLAVOR=gms the gms flavor runs the same script minus everything
+# that needs the app to see a fix (its own sends, Doze and reboot) or that reads the app's location
+# registrations from dumpsys (fused location registers through Play services, not the app): pairing,
+# receiving, upgrade, outage, process death, replay, pause UI, backup, removal and permission
+# changes still run, which covers the gms build's manifest, R8 and Play-services startup.
+# Upgrade-relevant code (shared, database, E2EE, invites, pause, backup rules) is the same in both
+# flavors. Runs against a booted emulator (google_apis image, which has su and Play services).
 # Usage: e2e/android-upgrade-test.sh
 # Env: BASE_REF (default: latest v* tag), BASELINE_APK / HEAD_APK (prebuilt, skips a build),
-#      ABI (default: x86_64), E2E_BUILD_ONLY=1 (build the APKs and stop, e.g. before booting
+#      E2E_FLAVOR (fdroid, default, or gms; see above), ABI (default: x86_64), E2E_BUILD_ONLY=1 (build the APKs and stop, e.g. before booting
 #      the emulator), E2E_QUICK=1 (skip the Doze and reboot scenarios).
 source "$(dirname "$0")/lib.sh"
 
 PKG=net.af0.where
+FLAVOR=${E2E_FLAVOR:-fdroid}
+case "$FLAVOR" in
+  fdroid) FLAVOR_CAP=Fdroid ;;
+  gms)
+    FLAVOR_CAP=Gms
+    export MAPS_API_KEY=${MAPS_API_KEY:-ci-placeholder} # the gms build requires one; nothing here uses maps
+    ;;
+  *) echo "E2E_FLAVOR must be fdroid or gms" >&2; exit 2 ;;
+esac
+# fixes <cmd...>: runs <cmd> only where the app can see test fixes (fdroid); a no-op success
+# elsewhere, so `fixes foo || fail ...` skips the check.
+fixes() {
+  [ "$FLAVOR" = fdroid ] || return 0
+  "$@"
+}
+# passed <message> [<gms message>]: reports a passed step. The second says what gms really checked,
+# where the checks that need a fix were skipped.
+passed() {
+  [ "$FLAVOR" = gms ] && [ -n "$2" ] && echo "✓ $2" || echo "✓ $1"
+}
 ABI=${ABI:-x86_64}
 TEST_STATUS=failed
 cleanup() {
@@ -54,10 +79,10 @@ build_apk() {
   mkdir -p "$HOME/.android"
   [ -f "$ks" ] || keytool -genkeypair -keystore "$ks" -storepass android -alias androiddebugkey -keypass android \
     -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US" >/dev/null
-  (cd "$src" && ./gradlew :android:assembleStandardFdroidRelease --quiet \
+  (cd "$src" && ./gradlew :android:assembleStandard${FLAVOR_CAP}Release --quiet \
     -Pandroid.injected.signing.store.file="$ks" -Pandroid.injected.signing.store.password=android \
     -Pandroid.injected.signing.key.alias=androiddebugkey -Pandroid.injected.signing.key.password=android)
-  cp "$(ls "$src"/android/build/outputs/apk/standardFdroid/release/*"$ABI"*.apk | head -1)" "$out"
+  cp "$(ls "$src"/android/build/outputs/apk/standard${FLAVOR_CAP}/release/*"$ABI"*.apk | head -1)" "$out"
 }
 
 # app_query <sql>: against a copy of the app's database read off the device with su (the
@@ -274,10 +299,11 @@ fi
 maestro_flow android/dismiss-naming-if-shown.yaml
 retry 60 friend_count_is 1 || fail "the app did not record the friend"
 
-move_and_publish 52.53 || fail "CLI never received a location from the baseline app"
+fixes move_and_publish 52.53 || fail "CLI never received a location from the baseline app"
 cli alice send 48.137 11.575 --force | grep -q successfully || fail "CLI send failed"
 retry 60 app_has_lat 48.137 || fail "baseline app never received the CLI's location"
-echo "✓ Baseline app paired and exchanged locations both ways"
+passed "Baseline app paired, received the CLI's location and sent its own" \
+  "Baseline app paired and received the CLI's location (its sends not checked: gms)"
 
 log "Upgrade to HEAD in place"
 cli alice poll --once >/dev/null # drain, so a location seen below came from the upgraded app
@@ -289,12 +315,13 @@ cli alice send 48.208 16.373 --force | grep -q successfully || fail "CLI send fa
 retry 60 app_has_lat 48.208 || fail "upgraded app never received the CLI's location"
 # Any location, not a new position: the app may come back up stationary, heartbeating its
 # cached fix. The next step checks a move.
-retry 180 cli_got_any_location || fail "CLI never received a location from the upgraded app"
-echo "✓ Upgrade kept the friend and session"
+fixes retry 180 cli_got_any_location || fail "CLI never received a location from the upgraded app"
+passed "Upgrade kept the friend and session" \
+  "Upgrade kept the friend, and it still receives (its sends not checked: gms)"
 
 log "The upgraded app publishes where it moved to"
-move_and_publish 52.58 || fail "CLI never received the position the upgraded app moved to"
-echo "✓ Upgraded app sends its new position"
+fixes move_and_publish 52.58 || fail "CLI never received the position the upgraded app moved to"
+passed "Upgraded app sends its new position" "Nothing checked: the new position (gms)"
 
 # The server goes dark (timeouts, state kept) while the app moves and accepts a new invite from a
 # second CLI identity. Once it's back, both the queued key exchange and new positions get through.
@@ -310,23 +337,24 @@ retry 30 friend_count_is 2 || {
   maestro_flow android/tap-add-if-shown.yaml # the tap didn't register
   retry 30 friend_count_is 2 || fail "the app did not record the new friend during the outage"
 }
-for _ in $(seq 1 8); do move_without_check 52.71; done
+fixes eval 'for _ in $(seq 1 8); do move_without_check 52.71; done'
 thaw_server
 retry 240 cli_bob_established || fail "the key exchange queued during the outage never reached the CLI"
-feed_until_cli_gets 240 52.71 || fail "no location got through after the outage"
-echo "✓ Outage: queued pairing and new positions delivered afterwards"
+fixes feed_until_cli_gets 240 52.71 || fail "no location got through after the outage"
+passed "Outage: queued pairing and new positions delivered afterwards" \
+  "Outage: queued pairing delivered afterwards (positions not checked: gms)"
 
 log "A killed app process comes back and keeps sending"
 PID=$(app_pid)
 adb shell su 0 kill -9 "$PID"
 cli alice poll --once >/dev/null
 retry 180 app_restarted_since "$PID" || fail "the app was not restarted after its process was killed"
-feed_until_cli_gets 240 52.72 || fail "no location after the app process was killed"
-echo "✓ Process death: restarted and sending"
+fixes feed_until_cli_gets 240 52.72 || fail "no location after the app process was killed"
+passed "Process death: restarted and sending" "Process death: restarted (sends not checked: gms)"
 
 # Doze and reboot take ~5 min each; E2E_QUICK skips them for quicker runs on PRs and on demand.
-if [ -n "$E2E_QUICK" ]; then
-  log "Skipping Doze and reboot (E2E_QUICK)"
+if [ -n "$E2E_QUICK" ] || [ "$FLAVOR" = gms ]; then
+  log "Skipping Doze and reboot (E2E_QUICK, or gms: they rely on the app's own sends)"
 else
   # Not exempt from battery optimization, as for a user who declines the app's prompt.
   log "Deep Doze, not battery-exempt: heartbeats still get through"
@@ -400,11 +428,12 @@ echo "✓ Accepted invites rejected on replay, including one accepted before the
 
 # The foreground service stays up while paused only while the app is visible; location updates stop.
 log "Pausing stops location updates and sending"
-retry 30 location_listening || fail "the app isn't listening for location while sharing"
+fixes retry 30 location_listening || fail "the app isn't listening for location while sharing"
 maestro_flow android/pause.yaml
-retry 30 location_not_listening || fail "the app still listens for location after pausing"
-assert_no_sends_while_paused
-echo "✓ Pause stops location updates and sending"
+fixes retry 30 location_not_listening || fail "the app still listens for location after pausing"
+fixes assert_no_sends_while_paused
+passed "Pause stops location updates and sending" \
+  "Paused through the UI (location updates and sends not checked: gms)"
 
 # #481: paused and in the background, there's no foreground service (or its notification); the
 # WorkManager worker polls instead, so a friend's messages still get through and are acked.
@@ -453,9 +482,9 @@ maestro_flow android/resume.yaml
 toggle_friend_pause Bob Pause
 cli alice poll --once >/dev/null
 cli bob poll --once >/dev/null
-feed_until_cli_gets 240 52.77 || fail "the unpaused friend stopped receiving"
+fixes feed_until_cli_gets 240 52.77 || fail "the unpaused friend stopped receiving"
 cli_got_nothing bob || fail "a location was sent to the paused friend"
-echo "✓ Per-friend pause"
+passed "Per-friend pause" "Paused one friend through the UI (sends not exercised: gms)"
 
 log "A removed friend stops receiving; the others don't"
 toggle_friend_pause Bob Resume
@@ -463,9 +492,9 @@ remove_friend Alice
 retry 30 friend_count_is 1 || fail "the friend wasn't removed"
 cli alice poll --once >/dev/null
 cli bob poll --once >/dev/null
-retry 240 feed_and_check_bob 52.78 || fail "the remaining friend stopped receiving"
+fixes retry 240 feed_and_check_bob 52.78 || fail "the remaining friend stopped receiving"
 cli_got_nothing alice || fail "a location was sent to the removed friend"
-echo "✓ Friend removal"
+passed "Friend removal" "Friend removed (sends not exercised: gms)"
 
 # Revoking a runtime permission kills the app's process.
 log "With location permission revoked nothing is sent; once granted again, sharing resumes"
@@ -473,14 +502,16 @@ for p in ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION ACCESS_BACKGROUND_LOCATION;
   adb shell pm revoke "$PKG" "android.permission.$p"
 done
 cli bob poll --once >/dev/null
-for _ in $(seq 1 8); do move_without_check 52.79; done
+fixes eval 'for _ in $(seq 1 8); do move_without_check 52.79; done'
 cli_got_nothing bob || fail "a location was sent without location permission"
 for p in ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION ACCESS_BACKGROUND_LOCATION; do
   adb shell pm grant "$PKG" "android.permission.$p"
 done
 maestro_flow android/launch.yaml
-retry 240 feed_and_check_bob 52.81 || fail "sharing didn't resume after location permission was granted again"
-echo "✓ Permission revoked and restored"
+friend_count_is 1 || fail "the app lost its friend across the permission change"
+fixes retry 240 feed_and_check_bob 52.81 || fail "sharing didn't resume after location permission was granted again"
+passed "Permission revoked and restored" \
+  "Permission revoked and restored, friend kept (sends not exercised: gms)"
 
 TEST_STATUS=passed
 echo ""

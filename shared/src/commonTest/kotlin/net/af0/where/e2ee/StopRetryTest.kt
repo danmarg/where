@@ -130,6 +130,19 @@ class StopRetryTest {
         }
 
     @Test
+    fun `a stop still goes out when neither the debt nor its diagnostic can be written`() =
+        runTest {
+            val p = paired()
+            p.alice.sendLocation(1.0, 1.0)
+            p.driver.alwaysFailOn = listOf("OwedStops", "DiagnosticEvents")
+
+            p.alice.sendStoppedSharing()
+
+            assertNotNull(p.bobReads().first.stoppedAtTs)
+            assertTrue(p.aliceManager.diagnosticLogSnapshot().any { it.contains("persist owed stop") })
+        }
+
+    @Test
     fun `an owed stop is not sent once we share with them again`() =
         runTest {
             val p = paired()
