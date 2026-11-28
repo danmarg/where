@@ -483,8 +483,8 @@ toggle_friend_pause Bob Pause
 cli alice poll --once >/dev/null
 cli bob poll --once >/dev/null
 fixes feed_until_cli_gets 240 52.77 || fail "the unpaused friend stopped receiving"
-fixes cli_got_nothing bob || fail "a location was sent to the paused friend"
-passed "Per-friend pause" "Paused one friend through the UI (sends not checked: gms)"
+cli_got_nothing bob || fail "a location was sent to the paused friend"
+passed "Per-friend pause" "Paused one friend through the UI (sends not exercised: gms)"
 
 log "A removed friend stops receiving; the others don't"
 toggle_friend_pause Bob Resume
@@ -493,8 +493,8 @@ retry 30 friend_count_is 1 || fail "the friend wasn't removed"
 cli alice poll --once >/dev/null
 cli bob poll --once >/dev/null
 fixes retry 240 feed_and_check_bob 52.78 || fail "the remaining friend stopped receiving"
-fixes cli_got_nothing alice || fail "a location was sent to the removed friend"
-passed "Friend removal" "Friend removed (sends not checked: gms)"
+cli_got_nothing alice || fail "a location was sent to the removed friend"
+passed "Friend removal" "Friend removed (sends not exercised: gms)"
 
 # Revoking a runtime permission kills the app's process.
 log "With location permission revoked nothing is sent; once granted again, sharing resumes"
@@ -503,7 +503,7 @@ for p in ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION ACCESS_BACKGROUND_LOCATION;
 done
 cli bob poll --once >/dev/null
 fixes eval 'for _ in $(seq 1 8); do move_without_check 52.79; done'
-fixes cli_got_nothing bob || fail "a location was sent without location permission"
+cli_got_nothing bob || fail "a location was sent without location permission"
 for p in ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION ACCESS_BACKGROUND_LOCATION; do
   adb shell pm grant "$PKG" "android.permission.$p"
 done
@@ -511,7 +511,7 @@ maestro_flow android/launch.yaml
 friend_count_is 1 || fail "the app lost its friend across the permission change"
 fixes retry 240 feed_and_check_bob 52.81 || fail "sharing didn't resume after location permission was granted again"
 passed "Permission revoked and restored" \
-  "Permission revoked and restored, friend kept (sends not checked: gms)"
+  "Permission revoked and restored, friend kept (sends not exercised: gms)"
 
 TEST_STATUS=passed
 echo ""
