@@ -4,8 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.driver.android.AndroidSqliteDriver
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.Dispatchers
 import net.af0.where.db.WhereDatabase
 import net.af0.where.e2ee.E2eeManager
 import net.af0.where.e2ee.RawKeyValueStorage
@@ -43,8 +42,9 @@ class TestWhereApplication : WhereApplication() {
         getSharedPreferences("test_encrypted_prefs", Context.MODE_PRIVATE)
     }
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    override val e2eeManager: E2eeManager by lazy { E2eeManager(createTestSqlDriver(this), UnconfinedTestDispatcher()) }
+    // Not UnconfinedTestDispatcher(): creating one reads Dispatchers.Main, and the app's storage
+    // warm-up thread creates this while a test's setup may be inside Dispatchers.setMain.
+    override val e2eeManager: E2eeManager by lazy { E2eeManager(createTestSqlDriver(this), Dispatchers.Unconfined) }
 
     /**
      * UserStore still uses in-memory storage here because it stores simple global settings
