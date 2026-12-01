@@ -1,3 +1,4 @@
-• No more persistent notification while you aren't sharing your location: once you leave the app, it only checks in briefly now and then to keep your connections with friends active.
-• Friends who haven't opened the app for up to 3 months reconnect on their own, without pairing again.
-• Reliability improvements.
+• Checks in less often to save battery.
+• Stopping sharing is more reliable, including if the app is interrupted.
+• Shows when a friend's location last arrived.
+• Pairing, reliability and security fixes.
