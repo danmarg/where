@@ -164,9 +164,9 @@ This protocol uses **Trust-on-First-Use (TOFU)** with local session pinning.
 - **Calculation:** `HKDF-SHA-256(ikm=SHA-256(lower_EK.pub || higher_EK.pub), salt=null, info="Where-v1-SafetyNumber", length=60)`.
 - **Rendering (`formatSafetyNumber`):** Split the 60 bytes into 12 consecutive 5-byte chunks. Interpret each chunk as a 40-bit big-endian unsigned integer, take the value modulo 100,000, and zero-pad to 5 decimal digits. Display as 3 lines of 4 space-separated groups (e.g. `"12345 67890 11111 22222"`). This encoding gives each group ~17 bits of entropy (log₂(100,000) ≈ 16.6 bits), for a total of ~199 bits across 12 groups.
 - This is **session-scoped**: the Safety Number is unique to the specific pairing event, not to a device. Every re-pairing after a device reset produces a new Safety Number.
-- **Protocol version 2** (proposed, §4.5) also covers the ML-KEM exchange: `ikm = SHA-256(lower_EK.pub || higher_EK.pub || kem_transcript_hash)`, `info = "Where-v2-SafetyNumber"` (§4.5.3 step 6). The version 1 Safety Number is derived solely from the two bootstrap public keys.
+- **Protocol version 2** (proposed, §4.5) also covers the whole handshake transcript, ML-KEM exchange included: `ikm = SHA-256(lower_EK.pub || higher_EK.pub || handshake_hash)`, `info = "Where-v2-SafetyNumber"` (§4.5.3 step 8). The version 1 Safety Number is derived solely from the two bootstrap public keys.
 
-**What safety-number verification covers:** In version 1 the safety number is derived solely from the two bootstrap public keys `EK_A.pub` and `EK_B.pub` (version 2 adds the ML-KEM transcript, §4.5.3 step 7). It authenticates the key material only — it does NOT cover the `suggested_name` pre-fill or the `fingerprint` convenience field in the invite payload. An attacker who tampers the invite's suggested name while leaving `ek_pub` intact will pass safety-number verification; the name is merely a user-confirmed pre-fill (§3.2) with no cryptographic standing.
+**What safety-number verification covers:** In version 1 the safety number is derived solely from the two bootstrap public keys `EK_A.pub` and `EK_B.pub` (version 2 adds the handshake transcript, §4.5.3 step 8). It authenticates the key material only — it does NOT cover the `suggested_name` pre-fill or the `fingerprint` convenience field in the invite payload. An attacker who tampers the invite's suggested name while leaving `ek_pub` intact will pass safety-number verification; the name is merely a user-confirmed pre-fill (§3.2) with no cryptographic standing.
 
 **Risk:** If the invite link (Option B, §4.3) is intercepted over an unauthenticated channel (e.g., SMS), an attacker can substitute their own key. Fingerprint verification is the primary countermeasure.
 
@@ -404,29 +404,47 @@ The offer is never acked by a reader, because `GET` is non-destructive (§7.1). 
    It ignores every other payload. The verified `kem_ek` is then an input to the scan step, alongside the invite.
 3. **If no offer is there yet** (Alice's upload has not landed), the client retries with backoff, starting at the pairing cadence. It retries while the user is on the scan screen, and for at most a few minutes. Then it tells the user to try again later. A waiting scan is not persisted: Bob stores nothing, `discovery_secret` included, until the scan step runs. This is a change from version 1, where a scan works offline and queues the `KeyExchangeInit`. In version 2, Bob must be online when he scans, and Alice's offer must have reached the server.
 4. Bob generates `EK_B` and encapsulates: `(kem_ss, kem_ct) = ML-KEM-768.Encaps(kem_ek)`, where `kem_ss` is 32 bytes and `kem_ct` is 1,088 bytes.
-5. **Hybrid `SK`.** In place of version 1's `SK = X25519(...)` (§4.4):
+5. **Handshake transcript.** Both sides compute one hash over every handshake field that carries key material or version information, in a fixed order:
    ```
-   kem_transcript_hash = SHA-256(kem_ek || kem_ct)
+   handshake_hash = SHA-256(
+       "Where-v2-Handshake"
+       || u8(protocol_version)          // 2
+       || u64_be(expires_at)
+       || EK_A.pub                      // 32 bytes
+       || discovery_secret              // 32 bytes (the commitment, §4.5.2 step 2)
+       || kem_ek                        // 1,184 bytes
+       || EK_B.pub                      // 32 bytes
+       || kem_ct                        // 1,088 bytes
+   )
+   ```
+   Every field has a fixed length, so the concatenation is unambiguous. This plays the role of Noise's handshake hash `h`: it is the one place where the handshake is bound, and `SK`, the key confirmation and the Safety Number all take it as their only transcript input. **Any field added to the version 2 handshake MUST be appended to this list.**
+
+   Two fields are deliberately left out:
+   - **Alice's `suggested_name`.** It has no cryptographic standing (§3.4), and Alice may change it while the invite is displayed, keeping the same keys (`updateInviteName`). Binding it would make a scan of the previous QR fail.
+   - **Bob's `encrypted_name`.** It is encrypted under `K_name`, which derives from `SK` and so from this hash, and it is authenticated by that encryption.
+
+   `expires_at` is bound, so in version 2, unlike version 1 (§4.2), tampering with it makes the pairing fail.
+6. **Hybrid `SK`.** In place of version 1's `SK = X25519(...)` (§4.4):
+   ```
    SK = HKDF-SHA-256(
        ikm    = kem_ss || X25519(EK_B.priv, EK_A.pub),             // 32 || 32 bytes
        salt   = null,
-       info   = "Where-v2-HybridSK" || EK_A.pub || EK_B.pub || kem_transcript_hash,
+       info   = "Where-v2-HybridSK" || handshake_hash,
        length = 32
    )
    ```
    The X25519 low-order check of §4.4 applies to the X25519 output as in version 1. Bob zeroes `kem_ss` and the X25519 output as soon as `SK` is computed.
-6. Everything §4.4 derives from `SK` is derived exactly as in version 1: `K_confirm`, `K_name` and `encrypted_name`, the initial chain, root and header keys, and `T_AB_0` and `T_BA_0`. The fingerprints are unchanged. The key confirmation uses a version 2 label and also covers the KEM transcript:
+7. Everything §4.4 derives from `SK` is derived exactly as in version 1: `K_confirm`, `K_name` and `encrypted_name`, the initial chain, root and header keys, and `T_AB_0` and `T_BA_0`. The fingerprints are unchanged. The key confirmation uses a version 2 label and covers the whole transcript:
    ```
-   key_confirmation = HMAC-SHA-256(key  = K_confirm,
-                                   data = "Where-v2-Confirm" || EK_A.pub || EK_B.pub || kem_transcript_hash)
+   key_confirmation = HMAC-SHA-256(key = K_confirm, data = "Where-v2-Confirm" || handshake_hash)
    ```
-7. **Safety Number.** In version 2 it is computed over the KEM transcript as well:
+8. **Safety Number.** In version 2 it is computed over the whole transcript:
    ```
-   safety_number_bytes = HKDF-SHA-256(ikm  = SHA-256(lower_EK.pub || higher_EK.pub || kem_transcript_hash),
+   safety_number_bytes = HKDF-SHA-256(ikm  = SHA-256(lower_EK.pub || higher_EK.pub || handshake_hash),
                                       salt = null, info = "Where-v2-SafetyNumber", length = 60)
    ```
-   The rendering (§3.4) is unchanged. Both sides keep `kem_transcript_hash` in their session state (§8.2) for as long as the session exists, because the Safety Number is recomputed whenever it is shown.
-8. Bob posts a version 2 `KeyExchangeInit` (§9.3), carrying `kem_ct`, to the discovery mailbox, as in version 1.
+   The rendering (§3.4) is unchanged. Both sides keep `handshake_hash` in their session state (§8.2) for as long as the session exists, because the Safety Number is recomputed whenever it is shown.
+9. Bob posts a version 2 `KeyExchangeInit` (§9.3), carrying `kem_ct`, to the discovery mailbox, as in version 1.
 
 #### 4.5.4 Alice: Processing a Version 2 `KeyExchangeInit`
 
@@ -436,18 +454,18 @@ Alice follows §4.4 with these changes:
 2. **Every init is tried.** Alice MUST try each `KeyExchangeInit` in the discovery mailbox until one passes, not only the latest. Otherwise a junk or version 1 init posted after the real one would block the pairing.
 3. **Ciphertext check.** `kem_ct` MUST be exactly 1,088 bytes (FIPS 203's decapsulation input check). Otherwise she discards the init.
 4. **Decapsulate:** `kem_ss = ML-KEM-768.Decaps(kem_dk, kem_ct)`, with `kem_dk` re-derived from the invite's seed. Decapsulation does not fail (FIPS 203 uses implicit rejection). A forged or altered `kem_ct` yields an unrelated `kem_ss`, and so a wrong `SK`, and key confirmation fails.
-5. Alice computes `kem_transcript_hash` and `SK` as in §4.5.3 step 5, and verifies `key_confirmation` against the version 2 data (§4.5.3 step 6). From here she proceeds exactly as in version 1, including the eager ratchet (§4.4 step 10). Every computation of `SK` uses this hybrid derivation, including any done before the session is created (for example, to show Bob's suggested name).
-6. Alice zeroes `kem_ss`, `kem_dk` and the invite's seed together with `EK_A.priv` (§4.4 step 7), and stores `kem_transcript_hash` in the session.
+5. Alice computes `handshake_hash` and `SK` as in §4.5.3 steps 5 and 6, from her own copy of the invite's fields, and verifies `key_confirmation` against the version 2 data (§4.5.3 step 7). From here she proceeds exactly as in version 1, including the eager ratchet (§4.4 step 10). Every computation of `SK` uses this hybrid derivation, including any done before the session is created (for example, to show Bob's suggested name).
+6. Alice zeroes `kem_ss`, `kem_dk` and the invite's seed together with `EK_A.priv` (§4.4 step 7), and stores `handshake_hash` in the session.
 
 #### 4.5.5 Why This Is Enough for Confidentiality
 
 An adversary who breaks X25519 but not ML-KEM-768 can compute the X25519 output, and sees `kem_ek` and `kem_ct`, but not `kem_ss`. So `SK` is unknown to them. So is everything derived from it: the initial keys and tokens directly, and every later root key, because `KDF_RK` (§8.3) is keyed by the previous root key. It stays a pseudorandom function in that key even when the attacker knows its DH input. Every later DH public key also travels in a header sealed under those keys. An adversary who breaks ML-KEM-768 but not X25519 learns `kem_ss`, but not the X25519 output, and is left with version 1's security.
 
-The combiner has the shape of TLS's X25519MLKEM768: a concatenation of two fixed-length secrets as HKDF input keying material, with the ML-KEM secret first, and a label used only here. It is secure under the standard assumption that HKDF-Extract is a randomness extractor (or in the random-oracle model) if either input is unknown. As in X-Wing, `info` also binds both X25519 public keys and the KEM transcript. That is not needed for confidentiality (ML-KEM's shared secret already depends on the encapsulation key), but it ties `SK` to exactly this exchange at no cost.
+The combiner has the shape of TLS's X25519MLKEM768: a concatenation of two fixed-length secrets as HKDF input keying material, with the ML-KEM secret first, and a label used only here. It is secure under the standard assumption that HKDF-Extract is a randomness extractor (or in the random-oracle model) if either input is unknown. As in X-Wing, `info` also binds both X25519 public keys and the KEM transcript, through `handshake_hash` (§4.5.3 step 5). That is not needed for confidentiality (ML-KEM's shared secret already depends on the encapsulation key), but it ties `SK` to exactly this exchange at no cost.
 
 #### 4.5.6 What Version 2 Does Not Protect
 
-- **Active attack by a holder of the invite.** Whoever holds the invite can, in real time, race the intended scanner with their own `KeyExchangeInit`, exactly as in version 1 (§4.2). Comparing Safety Numbers detects it, because the number covers both X25519 keys (§3.4). They cannot substitute Alice's KEM key, because the invite commits to it (§4.5.2 step 2). They cannot substitute Bob's `kem_ct` either: that changes `SK`, and key confirmation fails. So even an invite-holder who can break X25519 in real time cannot sit in the middle of a pairing undetected. The KEM transcript in the Safety Number (§4.5.3 step 7) is defence in depth for this.
+- **Active attack by a holder of the invite.** Whoever holds the invite can, in real time, race the intended scanner with their own `KeyExchangeInit`, exactly as in version 1 (§4.2). Comparing Safety Numbers detects it, because the number covers both X25519 keys (§3.4). They cannot substitute Alice's KEM key, because the invite commits to it (§4.5.2 step 2). They cannot substitute Bob's `kem_ct` either: that changes `SK`, and key confirmation fails. So even an invite-holder who can break X25519 in real time cannot sit in the middle of a pairing undetected. The handshake transcript in the Safety Number (§4.5.3 step 8) is defence in depth for this.
 - **Denial of service.** The server, or anyone who holds the invite, can withhold the offer or bury it under junk. Bob's `GET` returns at most 50 payloads (§10.2), so 50 junk payloads ahead of the offer hide it, and the scan fails. As in version 1, the server can always deny service (§2.3).
 - **Post-compromise security is not post-quantum.** Ratchet steps are X25519 only. If an adversary who can break X25519 also obtains a device's session state, they can follow the ratchet indefinitely: each new DH key they see can be broken, so the session never heals from that compromise. A post-quantum ratchet (such as Signal's SPQR) would fix this, at about a kilobyte per ratchet step (§13).
 - **Transport.** Mailbox tokens and timing are protected from the network only by TLS (§10.3). Whether that TLS uses a post-quantum key exchange is a deployment matter outside this protocol.
@@ -478,7 +496,7 @@ The combiner has the shape of TLS's X25519MLKEM768: a concatenation of two fixed
     - `SpecConformanceTest` recomputes the version 2 formulas from the primitives.
     - Fuzz targets cover `KemKeyOffer` parsing.
     - Atomicity tests cover the invite with its offer outbox entry.
-    - The session and pending-invite codecs migrate in `protocol_version`, the ML-KEM seed and `kem_transcript_hash`.
+    - The session and pending-invite codecs migrate in `protocol_version`, the ML-KEM seed and `handshake_hash`.
     - `compat-test.sh`'s cross-version pairing checks the mixed-version cases above.
   - **Labels.** The new labels join `enum class Label`, the seed is held as `SecretBytes`, and the labels stay prefix-free (CLAUDE.md).
 
@@ -791,7 +809,7 @@ Because of the indistinguishable response invariant (§7.2), clients can impleme
 | Initial routing tokens | HKDF-SHA-256 | 16-byte output each | pair-wise derived from SK and fingerprints (§4.2) |
 | Discovery token | HKDF-SHA-256 | 16-byte output | `ikm = discovery_secret` (32-byte random, from QR payload), `salt = 0x00*32`, `info = "Where-v1-Discovery"` (§4.2) |
 | Bootstrap KEM (Alice), v2 only | ML-KEM-768 (`kem_ek`, `kem_dk`) | 1,184-byte encapsulation key; stored as a 64-byte seed | Generated per invite; `kem_ek` posted as a key offer the invite commits to; seed deleted with `EK_A.priv` (§4.5.2) |
-| Hybrid `SK`, v2 only | HKDF-SHA-256 | 32-byte output | `ikm = kem_ss ‖ X25519 output`, `info = "Where-v2-HybridSK" ‖ EK_A.pub ‖ EK_B.pub ‖ kem_transcript_hash` (§4.5.3) |
+| Hybrid `SK`, v2 only | HKDF-SHA-256 | 32-byte output | `ikm = kem_ss ‖ X25519 output`, `info = "Where-v2-HybridSK" ‖ handshake_hash` (§4.5.3) |
 | Invite commitment and offer mailbox, v2 only | SHA-256, HKDF-SHA-256 | 32-byte commitment, 16-byte token | `discovery_secret = SHA-256("Where-v2-InviteCommit" ‖ EK_A.pub ‖ kem_ek)`; `kem_offer_token` from it with `info = "Where-v2-KemOfferToken"` (§4.5.2) |
 
 ### 8.2 Session State Per Friend-Pair
@@ -818,7 +836,7 @@ SessionState {
   protocol_version:   uint8           // handshake version the session was paired with: 1, or 2 (§4.5)
 
   // Protocol version 2 only (§4.5):
-  kem_transcript_hash: [32]byte       // SHA-256(kem_ek || kem_ct); kept for the session's lifetime, for the Safety Number
+  handshake_hash:     [32]byte        // §4.5.3 step 5; kept for the session's lifetime, for the Safety Number
 }
 ```
 
@@ -1018,7 +1036,7 @@ Alice MUST verify `key_confirmation` and decrypt/verify `encrypted_name` before 
   "type":             "KeyExchangeInit",
   "ek_pub":           "<base64, EK_B.pub>",
   "kem_ct":           "<base64, ML-KEM-768 ciphertext to Alice's kem_ek, 1088 bytes>",
-  "key_confirmation": "<base64, HMAC-SHA-256(K_confirm, \"Where-v2-Confirm\" || EK_A.pub || EK_B.pub || kem_transcript_hash)>",
+  "key_confirmation": "<base64, HMAC-SHA-256(K_confirm, \"Where-v2-Confirm\" || handshake_hash)>",
   "encrypted_name":   "<base64, as in version 1, under K_name from the hybrid SK>"
 }
 ```
