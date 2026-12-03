@@ -164,6 +164,7 @@ This protocol uses **Trust-on-First-Use (TOFU)** with local session pinning.
 - **Calculation:** `HKDF-SHA-256(ikm=SHA-256(lower_EK.pub || higher_EK.pub), salt=null, info="Where-v1-SafetyNumber", length=60)`.
 - **Rendering (`formatSafetyNumber`):** Split the 60 bytes into 12 consecutive 5-byte chunks. Interpret each chunk as a 40-bit big-endian unsigned integer, take the value modulo 100,000, and zero-pad to 5 decimal digits. Display as 3 lines of 4 space-separated groups (e.g. `"12345 67890 11111 22222"`). This encoding gives each group ~17 bits of entropy (log₂(100,000) ≈ 16.6 bits), for a total of ~199 bits across 12 groups.
 - This is **session-scoped**: the Safety Number is unique to the specific pairing event, not to a device. Every re-pairing after a device reset produces a new Safety Number.
+- **Protocol version 2** (proposed, §4.5) also covers Bob's ML-KEM encapsulation key: `ikm = SHA-256(lower_EK.pub || higher_EK.pub || kem_ek)`, `info = "Where-v2-SafetyNumber"` (§4.5.3 step 4).
 
 **What safety-number verification covers:** The safety number is derived solely from the two bootstrap public keys `EK_A.pub` and `EK_B.pub`. It authenticates the key material only — it does NOT cover the `suggested_name` pre-fill or the `fingerprint` convenience field in the invite payload. An attacker who tampers the invite's suggested name while leaving `ek_pub` intact will pass safety-number verification; the name is merely a user-confirmed pre-fill (§3.2) with no cryptographic standing.
 
@@ -378,7 +379,7 @@ The invite payload (§4.2) is unchanged apart from `"protocol_version": 2`. A ve
 
 #### 4.5.3 Bob: Scanning a Version 2 Invite
 
-1. Bob generates `EK_B` as in §4.4, and computes `SK`, the fingerprints and the Safety Number exactly as in version 1.
+1. Bob generates `EK_B` as in §4.4, and computes `SK` and the fingerprints exactly as in version 1.
 2. Bob generates an ML-KEM-768 key pair from a fresh 64-byte seed `(d, z)` (FIPS 203 `ML-KEM.KeyGen_internal`): `(kem_ek, kem_dk)`, where `kem_ek` is 1,184 bytes.
 3. Bob computes the key confirmation over `kem_ek` as well, under a version 2 label:
    ```
@@ -387,10 +388,16 @@ The invite payload (§4.2) is unchanged apart from `"protocol_version": 2`. A ve
                                    data = "Where-v2-Confirm" || EK_A.pub || EK_B.pub || kem_ek)
    ```
    Binding `kem_ek` means a party without `SK` (the server, or a network observer, §4.2) cannot substitute its own encapsulation key.
-4. `encrypted_name` is computed as in version 1. It remains protected by `SK` alone (§4.5.7).
-5. Bob posts a version 2 `KeyExchangeInit` (§9.3) carrying `kem_ek`.
-6. Bob stores the 64-byte seed as `local_kem_seed` in his session state, with the same storage and backup rules as `localDhPriv` (§5.5). He zeroes it as soon as he completes his first DH ratchet step (§4.5.5). He stores the seed rather than the expanded 2,400-byte `kem_dk`, which he re-derives when he needs it.
-7. **Bob MUST NOT send any frame in the bootstrap epoch (Epoch 0).** In version 1, Bob may send under the Epoch 0 chain, which derives from `SK` alone and so has no ML-KEM protection. In version 2, anything Bob would send before his first ratchet (the first Location to a new friend, a Keepalive, a StoppedSharing) is held unencrypted in local state and encrypted only after the ratchet, in his first sending epoch. His first frame is therefore a transition frame (`msg_num` 1) on his bootstrap send token, which Alice is polling (§5.4.1). Because Bob never sends in Epoch 0, the responder exception in §5.4.3 never arises in a version 2 session.
+4. **The Safety Number covers `kem_ek`.** In version 2 it is computed over `kem_ek` as well, and both sides know `kem_ek` by the time they display it:
+   ```
+   safety_number_bytes = HKDF-SHA-256(ikm  = SHA-256(lower_EK.pub || higher_EK.pub || kem_ek),
+                                      salt = null, info = "Where-v2-SafetyNumber", length = 60)
+   ```
+   The rendering (§3.4) is unchanged. Without this, an adversary who knows `SK` could replace `kem_ek` without changing the Safety Number (§4.5.7).
+5. `encrypted_name` is computed as in version 1. It remains protected by `SK` alone (§4.5.7).
+6. Bob posts a version 2 `KeyExchangeInit` (§9.3) carrying `kem_ek`.
+7. Bob's session state records `protocol_version = 2` and `awaiting_pq_step = true` (§8.2). He stores the 64-byte seed as `local_kem_seed`, with the same storage and backup rules as `localDhPriv` (§5.5). He stores the seed rather than the expanded 2,400-byte `kem_dk`, which he re-derives when he needs it.
+8. **Bob MUST NOT send any frame in the bootstrap epoch (Epoch 0).** In version 1, Bob may send under the Epoch 0 chain, which derives from `SK` alone and so has no ML-KEM protection. In version 2, while `awaiting_pq_step` is set, Bob creates no frames for this friend, and nothing waits in plaintext. His first frame for the friend is created by the step that commits his first ratchet (§4.5.5 step 6). It is a transition frame (`msg_num` 1) on his bootstrap send token, which Alice polls (§5.4.1). The responder exception in §5.4.3 still applies to that ratchet (`prev_send_token == send_token`), but no Epoch 0 frame is ever queued for it to protect.
 
 #### 4.5.4 Alice: Processing a Version 2 `KeyExchangeInit`
 
@@ -398,54 +405,68 @@ Alice follows §4.4 with these changes:
 
 1. **Version match.** Alice MUST reject any `KeyExchangeInit` whose `v` is not the `protocol_version` of the invite it answers. A version 1 init (no `kem_ek`) for a version 2 invite is discarded like one that fails key confirmation, and the invite stays pending.
 2. **Key confirmation** is verified over the version 2 data (§4.5.3 step 3).
-3. **Encapsulation key check.** Alice MUST perform the FIPS 203 encapsulation-key input check (§7.2 of FIPS 203: length 1,184 bytes and the modulus check) on `kem_ek`, and discard the init if it fails.
+3. **Encapsulation key check.** Alice MUST perform the FIPS 203 encapsulation-key input check (FIPS 203 §7.2: length 1,184 bytes and the modulus check) on `kem_ek`, and discard the init if it fails.
 4. **Encapsulate:** `(kem_ss, kem_ct) = ML-KEM-768.Encaps(kem_ek)`, where `kem_ss` is 32 bytes and `kem_ct` is 1,088 bytes.
 5. **Hybrid eager ratchet.** The eager ratchet step (§4.4 step 10) uses `KDF_RK_PQ` (§8.3) instead of `KDF_RK`:
    ```
    (new_root_key, new_chain_key, new_header_key) = HKDF-SHA-256(
        salt   = root_key_0,
-       ikm    = X25519(A1.priv, EK_B.pub) || kem_ss,     // 32 || 32 bytes
-       info   = "Where-v2-RatchetStepPQ",
+       ikm    = X25519(A1.priv, EK_B.pub) || kem_ss,                  // 32 || 32 bytes
+       info   = "Where-v2-RatchetStepPQ" || SHA-256(kem_ek || kem_ct),
        length = 96
    )
    ```
    Alice zeroes `kem_ss` immediately afterwards. Her Epoch 1 root key, send chain and routing tokens, and every root key after them, now depend on `kem_ss`.
-6. **Carry the ciphertext.** Alice stores `kem_ct` in her session state as `pending_kem_ct`. Every frame she posts with `msg_num` 1 in Epoch 1 (her transition frame, §5.4.1, including any retry or replacement of it) MUST carry `kem_ct` (§9.1). She deletes `pending_kem_ct` when she retires her bootstrap send token (§5.4.3). That retirement is her proof that Bob has ratcheted.
-7. **Send promptly.** Bob cannot send until he has read that frame (§4.5.3 step 7). So Alice MUST enqueue her Epoch 1 transition frame as soon as she has processed the init, sending a Keepalive if she has nothing else to send, instead of waiting for the user to finish naming Bob.
+6. **No Epoch 0 from Bob.** A version 2 Bob never sends in Epoch 0 (§4.5.3 step 8). So Alice zeroes her Epoch 0 receive chain (`chain_key_1`) at this step, and she MUST discard any frame whose `dh_pub` is `EK_B.pub`. She keeps `header_key_1`, because Bob's first transition frame is sealed under it (§5.4.1).
+7. **Send in the same step.** Bob cannot send until he has read Alice's transition frame. So the step that processes the init MUST itself emit that frame: her Epoch 1 `msg_num` 1, a Keepalive unless she has something else to send, carrying `kem_ct` (§9.1.1). It is committed to the outbox in the same transaction as the session, so a crash cannot leave the session stored without it. `kem_ct` appears only in that frame. The outbox retries it byte for byte (§2.2), so Alice need not keep `kem_ct` after the step.
 
 #### 4.5.5 Bob: Processing Alice's First Epoch 1 Frame
 
-1. **Header AAD.** For a frame that carries `kem_ct`, the header AAD is `alice_fp || bob_fp || kem_ct` instead of `alice_fp || bob_fp` (§9.1.1). The header's authentication tag therefore covers the ciphertext. Altering, adding or stripping `kem_ct` makes header decryption fail, and the frame is treated as header-undecryptable (§5.4.4): the same outcome as the server dropping it, which it can always do.
-2. **Required.** While Bob holds `local_kem_seed` (he has not yet ratcheted), a frame that introduces a new `dh_pub` MUST carry `kem_ct`. A frame that does not is treated as header-undecryptable, and nothing is committed. Once Bob has ratcheted, a frame carrying `kem_ct` is treated the same way.
+1. **Header AAD.** For a frame that carries `kem_ct`, the header AAD is `alice_fp || bob_fp || kem_ct` instead of `alice_fp || bob_fp` (§9.1.1). The header's authentication tag therefore covers the ciphertext. The rule in §8.3.1(4) commits a ratchet once its header authenticates, even if the body fails, so `kem_ct` has to be authenticated by the header, not the body.
+2. **Required while awaiting.** While `awaiting_pq_step` is set, a frame whose header decrypts and that introduces a new `dh_pub` MUST carry a well-formed `kem_ct` (exactly 1,088 bytes). If it does not, Bob commits nothing and marks the pairing **failed**: the app tells the user to re-pair. It does not silently skip the frame. Only Alice (or a party with `SK`) can produce a frame that decrypts, so this case means a bug or an attack, and the session cannot recover from it. A frame that fails header decryption, for example because the server altered `kem_ct`, is handled as in version 1 (§5.4.4). That is equivalent to the server dropping it.
 3. **Decapsulate:** `kem_ss = ML-KEM-768.Decaps(kem_dk, kem_ct)`, with `kem_dk` re-derived from `local_kem_seed`. Decapsulation does not fail (FIPS 203 uses implicit rejection), and a wrong `kem_ct` cannot reach this step because the header authenticates it.
-4. **Hybrid receive sub-step.** Bob's receive sub-step for this DH ratchet uses `KDF_RK_PQ` with `ikm = X25519(EK_B.priv, A1.pub) || kem_ss`, matching Alice's step 5. His send sub-step that follows is an ordinary `KDF_RK` (§8.3). Every later ratchet step in the session, on either side, is an ordinary `KDF_RK`.
-5. Bob zeroes `kem_ss`, `kem_dk` and `local_kem_seed` when he commits this ratchet, together with `localDhPriv`. The rules in §8.3.1(4) apply unchanged: if the header authenticates but the body does not, the ratchet (including the `KDF_RK_PQ` sub-step) is still committed.
-6. Bob then encrypts and sends anything he held back (§4.5.3 step 7).
+4. **Hybrid receive sub-step.** Bob's receive sub-step for this DH ratchet uses `KDF_RK_PQ`, with `ikm = X25519(EK_B.priv, A1.pub) || kem_ss` and the same `info` as Alice's step 5. His send sub-step that follows is an ordinary `KDF_RK` (§8.3). So is every later ratchet step in the session, on either side.
+5. When Bob commits this ratchet, he clears `awaiting_pq_step` and zeroes `kem_ss`, `kem_dk` and `local_kem_seed`, together with `localDhPriv`. The rules in §8.3.1(4) apply unchanged: if the header authenticates but the body does not, the ratchet (including the `KDF_RK_PQ` sub-step) is still committed.
+6. **Bob's first frame, in the same step.** The receive step that commits the ratchet MUST also emit Bob's first frame for the friend, as an outbox put in the same transaction. It carries his current sharing state: a Location if he is sharing and has a fix, otherwise a StoppedSharing (§5.7.2) or Keepalive. A crash therefore cannot leave the ratchet committed without that frame.
+7. **Duplicates.** After the ratchet, a duplicate of Alice's transition frame is handled exactly as in version 1 (§5.4.4): acked as a replay within the same batch, or header-undecryptable and force-acked later.
 
 #### 4.5.6 Why This Is Enough for Confidentiality
 
 `KDF_RK_PQ` runs only once per session, yet every later key depends on it. Each later root key is HKDF-derived with the previous root key as salt, and the routing tokens and header keys of every later epoch come from those root keys. An adversary who breaks X25519 but not ML-KEM-768 learns `SK`, but not `kem_ss`. So the Epoch 1 root key is unknown to them, and so is everything derived from it.
 
-The KDF is secure if either input is unknown. It treats HMAC-SHA-256 as a dual PRF, the same assumption that makes HKDF a secure hybrid combiner in TLS's X25519MLKEM768 and in X-Wing. Both inputs have fixed lengths, so their concatenation is unambiguous. The X25519 output still guards against a flaw in ML-KEM or its implementation.
+The combiner has the same shape as TLS's X25519MLKEM768 and X-Wing: a known salt, the concatenation of two fixed-length secrets as HKDF input keying material, and a label used only here. It is secure under the standard assumption that HKDF-Extract is a randomness extractor (or in the random-oracle model) if either input is unknown. Binding `kem_ek` and `kem_ct` into `info` is not needed for that: ML-KEM's shared secret already depends on the encapsulation key. It is cheap defence in depth against a flawed KEM implementation. The X25519 output still guards against a flaw in ML-KEM itself.
 
 #### 4.5.7 What Version 2 Does Not Protect
 
 Against an adversary who can break X25519 **and** has seen the invite:
 
-- **The bootstrap epoch stays classical.** That covers Bob's `encrypted_name` (his suggested display name), and the headers of Alice's Epoch 1 frames. Those headers are sealed under header keys derived from `SK` (§4.4: her transition frame uses `header_key_0`, and her later Epoch 1 frames use `next_header_key`), so their metadata (`A1.pub`, message numbers, chain lengths) is exposed. Location payloads are not, because Alice's Epoch 1 bodies use the chain from `KDF_RK_PQ`, and Bob sends nothing in Epoch 0.
-- **Active substitution during pairing.** An adversary who holds the invite and breaks X25519 in real time knows `SK`. They can forge a version 2 `KeyExchangeInit` with their own `kem_ek`, or re-seal Alice's transition frame around their own `kem_ct`, and so man-in-the-middle the pairing. This is no new exposure: an adversary who holds the invite in real time can already win the pairing race (§4.2). TOFU and Safety Number verification cover it (§2.3, §3.4).
+- **The bootstrap epoch's keys and metadata stay classical.** That covers:
+  - Bob's `encrypted_name` (his suggested display name).
+  - The bootstrap routing tokens `T_AB_0` and `T_BA_0`, which come from `SK`.
+  - The headers of frames sealed under `SK`-derived header keys, which expose those frames' metadata (DH public keys, message numbers, chain lengths). These are Alice's Epoch 1 frames, sealed under `header_key_0` and then `next_header_key` (§4.4), and Bob's first transition frame, sealed under `header_key_1`.
+
+  Location payloads are not exposed. Every frame body in a version 2 session uses a chain derived after `KDF_RK_PQ`, and Bob sends nothing in Epoch 0.
+- **Active attack during pairing, in real time.** An adversary who holds the invite and breaks X25519 while the pairing runs knows `SK`. They can replace `kem_ek` (re-computing the key confirmation) and re-seal Alice's transition frame around their own `kem_ct`, and so sit in the middle of the pairing. The Safety Number covers `kem_ek` (§4.5.3 step 4), so comparing Safety Numbers detects this, as it detects version 1's equivalent attack, substituting `EK_B`. If they replace only `kem_ct`, the two sides derive different root keys, and the session visibly fails instead of being intercepted.
 - **Post-compromise security is not post-quantum.** Ratchet steps after the first are X25519 only. If an adversary who can break X25519 also obtains a device's session state, they can follow the ratchet indefinitely: each new DH key they see can be broken, so the session never heals from that compromise. A post-quantum ratchet (such as Signal's SPQR) would fix this, at about a kilobyte per ratchet step (§13).
 - **Transport.** Mailbox tokens and timing are protected from the network only by TLS (§10.3). Whether that TLS uses a post-quantum key exchange is a deployment matter outside this protocol.
 
-The version 2 `KeyExchangeInit` and Alice's transition frame are larger than other payloads (`kem_ek` adds about 1.6 KB of base64, and `kem_ct` about 1.45 KB). That marks one frame on the bootstrap token as a new session's first. The server can already infer this from timing (a new token becomes active just after a discovery-mailbox post), so the size adds little.
+**Costs.**
+- **Size.** The version 2 `KeyExchangeInit` (about 2.0 KB) and Alice's transition frame (about 2.45 KB) are larger than other payloads. Both fit the server's 4 KiB body limit. Their size marks the frame on the bootstrap token as a new session's first, but the server can already infer that from timing (a new token becomes active just after a discovery-mailbox post).
+- **Liveness.** In version 1, if Alice's transition frame is lost, Bob→Alice traffic still flows in Epoch 0. In version 2, nothing flows until Bob reads that frame. A server that drops it can already break a session (§2.3, denial of service), but the pairing now depends on one frame. §4.5.5 step 2 makes the detectable failure cases explicit instead of silent. A client SHOULD also tell the user to re-pair if Bob has not completed his first ratchet within the invite's lifetime (§4.2).
 
 #### 4.5.8 Compatibility and Migration
 
 - **A version 1 scanner and a version 2 invite.** A version 1 client rejects the invite: `bobProcessQr` throws `ProtocolVersionException` because the invite's `protocol_version` is above its `SUPPORTED_MAX_VERSION` (1). The app should tell the user to update. Nothing is posted.
 - **A version 2 scanner and a version 1 invite.** The scanner MAY complete a version 1 pairing during a rollout window, so that friends whose apps are not yet updated can still pair. It SHOULD then mark the session as not quantum-resistant in the UI. This is not a downgrade attack: only a party who controls the invite can present a version 1 invite to a version 2 client, and such a party can already substitute `ek_pub` (§2.3, TOFU). Whether to allow this, and for how long, is a product decision.
 - **Existing sessions** stay version 1 and keep version 1 security. A client SHOULD offer to re-pair them. Upgrading a running session in place, by a one-time `KDF_RK_PQ` step negotiated inside the session, is possible but is not part of version 2 (§13).
-- **Frame format.** Version 2 changes the handshake, not the frame format. Session frames keep `"v": 1`, header version byte `0x01` and AAD version 1 (§9). The only frame-level change is the optional `kem_ct` field with its header AAD rule (§4.5.5).
-- **Versioning.** The golden transcript (§11.1) is regenerated for a version 2 pairing, `vectors_version` is bumped, and `SUPPORTED_MAX_VERSION` becomes 2. The new RNG draws, in order, are: Bob's ML-KEM seed (64 bytes, after the name nonce) and Alice's encapsulation randomness `m` (32 bytes, before her eager-ratchet key pair). `compat-test.sh`'s cross-version pairing then checks the two cases above.
+- **Frame format.** Version 2 changes the handshake, not the frame format. Session frames keep `"v": 1`, header version byte `0x01` and AAD version 1 (§9). The only frame-level change is the optional `kem_ct` field with its header AAD rule (§4.5.5). Today one constant, `PROTOCOL_VERSION`, sets the invite and init version, the frame `"v"`, the header byte and the AAD version alike. An implementation must split it into a handshake version (2) and a frame version (1), or bumping it will break frames.
+- **Session state.** The rules in §4.5.4 step 6 and §4.5.5 step 2 key on the persisted `protocol_version` and `awaiting_pq_step` fields (§8.2), not on whether `local_kem_seed` happens to be present. A version 2 session whose seed is missing is a failed pairing, never a silent fall back to a classical ratchet.
+- **Versioning.** The golden transcript (§11.1) is regenerated for a version 2 pairing, `vectors_version` is bumped, and `SUPPORTED_MAX_VERSION` becomes 2. The proposed new RNG draws are:
+  - Bob's ML-KEM seed (64 bytes), after his name nonce.
+  - Alice's encapsulation randomness `m` (32 bytes), before her eager-ratchet key pair.
+  - Alice's header nonce for the transition frame emitted by §4.5.4 step 7.
+
+  `compat-test.sh`'s cross-version pairing then checks the two cases above.
 
 ---
 
@@ -756,7 +777,7 @@ Because of the indistinguishable response invariant (§7.2), clients can impleme
 | Initial routing tokens | HKDF-SHA-256 | 16-byte output each | pair-wise derived from SK and fingerprints (§4.2) |
 | Discovery token | HKDF-SHA-256 | 16-byte output | `ikm = discovery_secret` (32-byte random, from QR payload), `salt = 0x00*32`, `info = "Where-v1-Discovery"` (§4.2) |
 | Bootstrap KEM (Bob), v2 only | ML-KEM-768 (`kem_ek`, `kem_dk`) | 1,184-byte encapsulation key; stored as a 64-byte seed | Generated per scan; seed deleted after Bob's first DH ratchet (§4.5) |
-| Hybrid root KDF, v2 only | HKDF-SHA-256 (`KDF_RK_PQ`) | 256-bit output | Inputs: X25519 output ‖ ML-KEM shared secret + current root key; used once per session (§4.5, §8.3) |
+| Hybrid root KDF, v2 only | HKDF-SHA-256 (`KDF_RK_PQ`) | 96-byte output | Inputs: X25519 output ‖ ML-KEM shared secret + current root key; used once per session (§4.5, §8.3) |
 
 ### 8.2 Session State Per Friend-Pair
 
@@ -779,9 +800,11 @@ SessionState {
   alice_fp:           [32]byte        // SHA-256(EK_A.pub) (stable)
   bob_fp:             [32]byte        // SHA-256(EK_B.pub) (stable)
 
+  protocol_version:   uint8           // handshake version the session was paired with: 1, or 2 (§4.5)
+
   // Protocol version 2 only (§4.5):
-  local_kem_seed:     [64]byte?       // Bob: ML-KEM-768 seed (d, z); deleted after his first DH ratchet
-  pending_kem_ct:     [1088]byte?     // Alice: carried on her Epoch 1 transition frame; deleted when she retires her bootstrap send token
+  awaiting_pq_step:   bool            // Bob: set until his first DH ratchet (the KDF_RK_PQ step) commits
+  local_kem_seed:     [64]byte?       // Bob: ML-KEM-768 seed (d, z); deleted when that ratchet commits
 }
 ```
 
@@ -805,7 +828,7 @@ Output: 96 bytes split as `[0:32] = new_root_key`, `[32:64] = new_chain_key`, `[
 (new_root_key, new_chain_key, new_header_key) = HKDF-SHA-256(
     salt = current_root_key,
     ikm  = X25519(dh_priv, dh_pub) || kem_ss,
-    info = "Where-v2-RatchetStepPQ",
+    info = "Where-v2-RatchetStepPQ" || SHA-256(kem_ek || kem_ct),
     length = 96
 )
 ```
