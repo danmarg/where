@@ -99,10 +99,10 @@ let Alice(leakInvite: bool) =
     out(c, senc(ksess(sk), secretA))
   )).
 
-let Bob =
+let Bob(checkCommit: bool) =
   in(cq, (ekA: G, ds: bitstring));                        (* scan *)
   in(c, kemek: kempk);                                    (* fetched offer *)
-  if ds = H((L_commit, ekA, kemek)) then                  (* §4.5.3 step 2 *)
+  if (not(checkCommit)) || ds = H((L_commit, ekA, kemek)) then   (* §4.5.3 step 2 *)
   new b: exponent;
   new r: coins;
   let ekB = exp(g, b) in
@@ -117,8 +117,10 @@ let Bob =
   out(c, (ekB, ct, mac(kconf(sk), (L_confirm, hh))));
   out(c, senc(ksess(sk), secretB)).
 
-let Main(leakInvite: bool, breakDH: bool, breakKEM: bool) =
+(* checkCommit is true in every real scenario; false only in the negative
+   control that shows the commitment check is what stops the MITM. *)
+let Main(leakInvite: bool, breakDH: bool, breakKEM: bool, checkCommit: bool) =
     (! Alice(leakInvite))
-  | (! Bob)
+  | (! Bob(checkCommit))
   | (if breakDH then DHBreaker)
   | (if breakKEM then KEMBreaker).

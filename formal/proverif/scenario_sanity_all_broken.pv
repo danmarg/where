@@ -3,4 +3,4 @@
 
 query attacker(secretB).
 
-process Main(true, true, true)
+process Main(true, true, true, true)

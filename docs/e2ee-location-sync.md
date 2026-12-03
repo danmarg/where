@@ -502,7 +502,7 @@ The combiner has the shape of TLS's X25519MLKEM768: a concatenation of two fixed
     - Atomicity tests cover the invite with its offer outbox entry.
     - The session and pending-invite codecs migrate in `protocol_version`, the ML-KEM seed and `handshake_hash`.
     - `compat-test.sh`'s cross-version pairing checks the mixed-version cases above.
-    - A symbolic ProVerif model of this handshake ([`formal/proverif/`](../formal/proverif/README.md)) states the security claims of §4.5.5 and §4.5.6 as queries: SK secrecy against each broken primitive, and Safety Number agreement against an invite-holder who breaks X25519. Its results MUST be confirmed before implementation; it has not yet been run.
+    - A symbolic ProVerif model of this handshake ([`formal/proverif/`](../formal/proverif/README.md)) states the security claims of §4.5.5 and §4.5.6 as queries: SK secrecy against each broken primitive, and Safety Number agreement against an invite-holder who breaks X25519. ProVerif 2.05 verifies all of them. A negative control also shows the division of labour in §4.5.6: without Bob's commitment check, an attacker who breaks X25519 and holds the invite learns Bob's `SK`, but the two Safety Numbers then differ. The model MUST be re-run (`formal/proverif/run.sh`) after any change to this handshake.
   - **Labels.** The new labels join `enum class Label`, the seed is held as `SecretBytes`, and the labels stay prefix-free (CLAUDE.md).
 
 ---

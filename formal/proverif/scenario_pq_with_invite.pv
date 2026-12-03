@@ -13,8 +13,13 @@ query sn: bitstring, k1: key, k2: key;
 query sn: bitstring, k: key;
   event(AliceSN(sn, k)) && event(BobSN(sn, k)) && attacker(k) ==> false.
 
+(* Sanity: a pairing completes with matching Safety Numbers, so the two
+   queries above are not vacuous. Expected result: false (reachable). *)
+query sn: bitstring, k: key;
+  event(AliceSN(sn, k)) && event(BobSN(sn, k)) ==> false.
+
 (* Not queried: attacker(secretA). With the invite, the attacker can race Bob
    and pair with Alice itself, as in version 1. That is the TOFU risk the
    Safety Number comparison covers (§2.3, §3.4). *)
 
-process Main(true, true, false)
+process Main(true, true, false, true)
