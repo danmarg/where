@@ -14,4 +14,4 @@ query a: G, b: G, h: bitstring, k: key;
 (* Sanity: a pairing can complete. Expected result: false. *)
 query a: G, b: G, h: bitstring, k: key; event(AliceAccept(a, b, h, k)).
 
-process Main(false, false, true)
+process Main(false, false, true, true)
