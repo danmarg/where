@@ -1,0 +1,17 @@
+(* ML-KEM-768 broken, X25519 intact, invite not leaked: version 2 must keep
+   version 1's security (§4.5.5). Expected: all queries hold, except the
+   reachability sanity check, which ProVerif reports as "false" (meaning the
+   event is reachable, i.e. the protocol can complete). *)
+
+query attacker(secretA).
+query attacker(secretB).
+
+(* Every session Alice accepts was started by Bob, with the same keys,
+   transcript and SK, once each. *)
+query a: G, b: G, h: bitstring, k: key;
+  inj-event(AliceAccept(a, b, h, k)) ==> inj-event(BobInit(a, b, h, k)).
+
+(* Sanity: a pairing can complete. Expected result: false. *)
+query a: G, b: G, h: bitstring, k: key; event(AliceAccept(a, b, h, k)).
+
+process Main(false, false, true)
