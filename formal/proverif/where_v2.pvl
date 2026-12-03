@@ -1,0 +1,124 @@
+(* Where protocol version 2: hybrid X25519 + ML-KEM-768 bootstrap.
+   Symbolic (Dolev-Yao) model of docs/e2ee-location-sync.md §4.5.
+
+   This library holds the protocol; each scenario file (scenario_*.pv) picks
+   the attacker's powers and states its queries. Run with ./run.sh.
+
+   Modelled:
+     - Alice's invite (EK_A.pub, discovery_secret) over a private out-of-band
+       channel, optionally leaked to the attacker (a shared URL, a photo).
+     - The KemKeyOffer over the public channel, and Bob's check of kem_ek
+       against the commitment discovery_secret = H(InviteCommit, EK_A.pub, kem_ek).
+     - Bob's encapsulation, the handshake hash, the hybrid SK, the key
+       confirmation, the Safety Number, and one message each side sends
+       under a key derived from SK.
+     - Breaking X25519 as an oracle that returns the exponent of g^x for any
+       g^x the attacker supplies (discrete log), and breaking ML-KEM as an
+       oracle that returns the secret key for any public key.
+
+   Abstractions (deliberate):
+     - HKDF, HMAC, SHA-256 are random oracles / free functions; labels are
+       distinct constants. expires_at and protocol_version, which the spec
+       also binds into the handshake hash, are omitted (constants here).
+     - The Safety Number orders the two keys as (EK_A, EK_B) instead of
+       lower/higher; both sides compute the same value either way.
+     - ML-KEM is an ideal KEM. Implicit rejection is modelled as
+       decapsulation failure: in both cases a forged kem_ct makes key
+       confirmation fail.
+     - The X25519 low-order check, key deletion (forward secrecy), the
+       ratchet after the handshake, mailboxes, msgIds and the encrypted name
+       are not modelled. *)
+
+free c: channel.                  (* the server and the network *)
+free cq: channel [private].       (* the invite: QR code or link *)
+
+type exponent.
+type G.
+type kemsk.
+type kempk.
+type coins.
+type key.
+
+(* X25519 as Diffie-Hellman over a group *)
+const g: G [data].
+fun exp(G, exponent): G.
+equation forall x: exponent, y: exponent; exp(exp(g, x), y) = exp(exp(g, y), x).
+
+(* ML-KEM-768 as an ideal KEM *)
+fun kempk_of(kemsk): kempk.
+fun kemct(kempk, coins): bitstring.
+fun kemss(kempk, coins): bitstring.
+reduc forall sk: kemsk, r: coins;
+  decaps(sk, kemct(kempk_of(sk), r)) = kemss(kempk_of(sk), r).
+
+(* Hashes and KDFs *)
+fun H(bitstring): bitstring.
+fun kdf(bitstring, bitstring): key.          (* HKDF-SHA-256(ikm, info) *)
+fun mac(key, bitstring): bitstring.          (* HMAC-SHA-256 *)
+fun kconf(key): key.                         (* K_confirm from SK *)
+fun ksess(key): key.                         (* any session key derived from SK *)
+fun senc(key, bitstring): bitstring.
+reduc forall k: key, m: bitstring; sdec(k, senc(k, m)) = m.
+
+const L_commit, L_hs, L_sk, L_confirm, L_sn: bitstring.
+
+(* Breaking oracles: switched on per scenario *)
+reduc forall x: exponent; dlog(exp(g, x)) = x [private].
+reduc forall sk: kemsk; kembreak(kempk_of(sk)) = sk [private].
+let DHBreaker = ! in(c, y: G); out(c, dlog(y)).
+let KEMBreaker = ! in(c, pk: kempk); out(c, kembreak(pk)).
+
+(* One secret per role, sent under SK-derived keys *)
+free secretA, secretB: bitstring [private].
+
+event BobInit(G, G, bitstring, key).      (* EK_A.pub, EK_B.pub, handshake_hash, SK *)
+event AliceAccept(G, G, bitstring, key).
+event BobSN(bitstring, key).              (* Safety Number, SK *)
+event AliceSN(bitstring, key).
+
+let Alice(leakInvite: bool) =
+  new a: exponent;
+  new ks: kemsk;
+  let ekA = exp(g, a) in
+  let kemek = kempk_of(ks) in
+  let ds = H((L_commit, ekA, kemek)) in                   (* §4.5.2 step 2 *)
+  out(cq, (ekA, ds));                                     (* the invite *)
+  (
+    (if leakInvite then out(c, (ekA, ds)))
+  | (
+    out(c, kemek);                                        (* KemKeyOffer *)
+    in(c, (ekB: G, ct: bitstring, conf: bitstring));      (* KeyExchangeInit *)
+    let ss = decaps(ks, ct) in
+    let dh = exp(ekB, a) in
+    let hh = H((L_hs, ekA, ds, kemek, ekB, ct)) in        (* §4.5.3 step 5 *)
+    let sk = kdf((ss, dh), (L_sk, hh)) in                 (* §4.5.3 step 6 *)
+    if conf = mac(kconf(sk), (L_confirm, hh)) then        (* §4.5.3 step 7 *)
+    let sn = H((L_sn, ekA, ekB, hh)) in                   (* §4.5.3 step 8 *)
+    event AliceAccept(ekA, ekB, hh, sk);
+    event AliceSN(sn, sk);
+    out(c, senc(ksess(sk), secretA))
+  )).
+
+let Bob =
+  in(cq, (ekA: G, ds: bitstring));                        (* scan *)
+  in(c, kemek: kempk);                                    (* fetched offer *)
+  if ds = H((L_commit, ekA, kemek)) then                  (* §4.5.3 step 2 *)
+  new b: exponent;
+  new r: coins;
+  let ekB = exp(g, b) in
+  let ct = kemct(kemek, r) in
+  let ss = kemss(kemek, r) in
+  let dh = exp(ekA, b) in
+  let hh = H((L_hs, ekA, ds, kemek, ekB, ct)) in
+  let sk = kdf((ss, dh), (L_sk, hh)) in
+  let sn = H((L_sn, ekA, ekB, hh)) in
+  event BobInit(ekA, ekB, hh, sk);
+  event BobSN(sn, sk);
+  out(c, (ekB, ct, mac(kconf(sk), (L_confirm, hh))));
+  out(c, senc(ksess(sk), secretB)).
+
+let Main(leakInvite: bool, breakDH: bool, breakKEM: bool) =
+    (! Alice(leakInvite))
+  | (! Bob)
+  | (if breakDH then DHBreaker)
+  | (if breakKEM then KEMBreaker).
