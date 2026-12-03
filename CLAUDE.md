@@ -155,7 +155,7 @@ a battery exemption and a reboot (`E2E_QUICK=1` skips those two, ~10 min). Andro
 flavor: its platform location providers take emulator test locations directly, while gms fused
 location on an emulator is unreliable, so a second job (`E2E_FLAVOR=gms`) runs the gms release build through
 everything that doesn't need the app to see a fix (not its own sends, Doze or reboot). They run nightly (also upgrading from the release before
-last), on PRs touching the apps, and on demand (`gh workflow run app-e2e.yml -f which=android`,
+last; like the other nightlies, skipped when main hasn't changed since the last scheduled run, via `nightly-gate.yml`), on PRs touching the apps, and on demand (`gh workflow run app-e2e.yml -f which=android`,
 optionally `-f base_ref=<tag>`). UI steps are Maestro flows in `e2e/flows/`.
 
 The E2EE crypto library tests live in `shared/src/commonTest/kotlin/net/af0/where/e2ee/`

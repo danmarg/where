@@ -1,0 +1,37 @@
+name: Nightly gate
+
+# Called by the nightly workflows: on a scheduled run, run=false when main hasn't moved since the
+# last scheduled run of the calling workflow that actually ran (so a quiet day costs nothing and
+# can't produce a flaky red run). Any other event, or if the lookup fails, gives run=true.
+on:
+  workflow_call:
+    outputs:
+      run:
+        value: ${{ jobs.check.outputs.run }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          run=true
+          if [ "$EVENT" = schedule ]; then
+            wf=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .workflow_id || true)
+            # A run whose gate skipped everything concludes "success" with the same SHA, so this
+            # finds the commit last tested. Cancelled runs (e.g. no macOS runner) don't count.
+            last=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/runs?event=schedule&status=completed&per_page=30" \
+              --jq '[.workflow_runs[] | select(.conclusion == "success" or .conclusion == "failure")][0].head_sha // ""' || true)
+            if [ -n "$wf" ] && [ "$last" = "$GITHUB_SHA" ]; then
+              run=false
+              echo "::notice::No commits since the last scheduled run (${GITHUB_SHA:0:8}); skipping."
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"

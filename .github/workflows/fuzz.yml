@@ -15,7 +15,14 @@ permissions:
   contents: read
 
 jobs:
+  gate:
+    uses: ./.github/workflows/nightly-gate.yml
+    permissions:
+      actions: read
+
   fuzz:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -40,6 +47,16 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libsodium-dev
+
+      - name: Build fuzz targets
+        # Retried: a dependency download that fails transiently would otherwise fail the run.
+        run: |
+          for attempt in 1 2 3; do
+            ./gradlew :shared:compileFuzzKotlinJvm && exit 0
+            echo "build attempt $attempt failed" >&2
+            sleep $((attempt * 30))
+          done
+          exit 1
 
       - name: Fuzz ${{ matrix.target }}
         # Inputs reach the script through env, never interpolated into it.

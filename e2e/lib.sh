@@ -104,7 +104,16 @@ invite_url_from_db() {
 # maestro_flow <flow>: runs e2e/flows/<flow> on $MAESTRO_DEVICE (or the only device).
 # maestro_flow <flow> [-e NAME=value ...]
 maestro_flow() {
-  local flow=$1
+  local flow=$1 attempt
   shift
-  maestro ${MAESTRO_DEVICE:+--device "$MAESTRO_DEVICE"} test "$@" "$E2E_DIR/flows/$flow" || fail "maestro flow $flow failed"
+  for attempt in 1 2 3; do
+    maestro ${MAESTRO_DEVICE:+--device "$MAESTRO_DEVICE"} test "$@" "$E2E_DIR/flows/$flow" 2>&1 |
+      tee "$WORK/maestro-last.log" && return 0
+    # Maestro couldn't talk to its on-device driver (seen once on a fresh emulator). This fails
+    # while Maestro reads the device info, before the flow runs any step, so a retry is safe.
+    grep -q "'deviceInfo' failed" "$WORK/maestro-last.log" || break
+    echo "maestro couldn't reach the device (attempt $attempt); retrying $flow" >&2
+    sleep 15
+  done
+  fail "maestro flow $flow failed"
 }

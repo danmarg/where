@@ -46,7 +46,14 @@ env:
   MAESTRO_DRIVER_STARTUP_TIMEOUT: 300000
 
 jobs:
+  gate:
+    uses: ./.github/workflows/nightly-gate.yml
+    permissions:
+      actions: read
+
   baselines:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     outputs:
       refs: ${{ steps.refs.outputs.refs }}
@@ -175,6 +182,18 @@ jobs:
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-36"
+          # The emulator and its system image, retried: a corrupt download otherwise fails the
+          # emulator action's own install. It then finds them installed.
+          for attempt in 1 2 3; do
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --channel=0 "emulator" \
+              "system-images;android-34;google_apis;x86_64" \
+              && [ -x "$ANDROID_HOME/emulator/emulator" ] \
+              && [ -f "$ANDROID_HOME/emulator/source.properties" ] \
+              && [ -f "$ANDROID_HOME/system-images/android-34/google_apis/x86_64/system.img" ] && break
+            [ "$attempt" = 3 ] && exit 1
+            echo "SDK install attempt $attempt failed" >&2
+            sleep $((attempt * 15))
+          done
           # The installer can fail transiently and `curl | bash` hides it, leaving no
           # `maestro` on PATH until the first flow runs. Retry, then verify.
           for attempt in 1 2 3 4; do
