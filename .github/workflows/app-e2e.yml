@@ -187,7 +187,8 @@ jobs:
           for attempt in 1 2 3; do
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --channel=0 "emulator" \
               "system-images;android-34;google_apis;x86_64" \
-              && "$ANDROID_HOME/emulator/emulator" -version >/dev/null \
+              && [ -x "$ANDROID_HOME/emulator/emulator" ] \
+              && [ -f "$ANDROID_HOME/emulator/source.properties" ] \
               && [ -f "$ANDROID_HOME/system-images/android-34/google_apis/x86_64/system.img" ] && break
             [ "$attempt" = 3 ] && exit 1
             echo "SDK install attempt $attempt failed" >&2
