@@ -1,0 +1,25 @@
+(* X25519 broken (in real time), ML-KEM-768 intact, and the attacker holds
+   the invite. This is the harvest-now-decrypt-later threat of §4.5.1, at its
+   strongest. Expected: all queries hold. *)
+
+(* Bob's session key stays secret. *)
+query attacker(secretB).
+
+(* If Alice and Bob show the same Safety Number, they share the same SK... *)
+query sn: bitstring, k1: key, k2: key;
+  event(AliceSN(sn, k1)) && event(BobSN(sn, k2)) ==> k1 = k2.
+
+(* ...and the attacker does not know it (no undetected MITM, §4.5.6). *)
+query sn: bitstring, k: key;
+  event(AliceSN(sn, k)) && event(BobSN(sn, k)) && attacker(k) ==> false.
+
+(* Sanity: a pairing completes with matching Safety Numbers, so the two
+   queries above are not vacuous. Expected result: false (reachable). *)
+query sn: bitstring, k: key;
+  event(AliceSN(sn, k)) && event(BobSN(sn, k)) ==> false.
+
+(* Not queried: attacker(secretA). With the invite, the attacker can race Bob
+   and pair with Alice itself, as in version 1. That is the TOFU risk the
+   Safety Number comparison covers (§2.3, §3.4). *)
+
+process Main(true, true, false, true)

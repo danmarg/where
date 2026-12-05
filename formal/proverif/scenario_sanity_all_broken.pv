@@ -1,0 +1,6 @@
+(* Sanity check that the model is not vacuous: both primitives broken AND the
+   invite leaked. Expected result: false (ProVerif finds an attack). *)
+
+query attacker(secretB).
+
+process Main(true, true, true, true)
