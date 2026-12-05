@@ -20,9 +20,60 @@ jobs:
     permissions:
       actions: read
 
-  fuzz:
+  # Downloads the fuzz targets' dependencies once and caches them under a key of their own, for the
+  # matrix below to restore. setup-java's `cache: gradle` key is shared with the other workflows,
+  # whose builds save it first without Jazzer, so the fuzz jobs got a hit, never saved, and all
+  # seven fetched Jazzer from Maven Central at once every night (429s failed 12/3 and 12/5).
+  deps:
     needs: gate
     if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-fuzz-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', 'gradle/libs.versions.toml') }}
+          # A version bump starts from the last fuzz cache and downloads only what changed.
+          restore-keys: gradle-fuzz-${{ runner.os }}-
+
+      - name: Install Android SDK platform
+        if: steps.cache.outputs.cache-hit != 'true'
+        # Gradle configures :android even when only running :shared tasks.
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-36"
+
+      - name: Install libsodium
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsodium-dev
+
+      - name: Download dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        # The corpus replay resolves the fuzz runtime classpath (the Jazzer driver) as well as the
+        # compile one. Retried with a long backoff: Maven Central's 429s outlast a short one.
+        run: |
+          export LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu:$LD_LIBRARY_PATH
+          for attempt in 1 2 3 4; do
+            ./gradlew :shared:compileFuzzKotlinJvm :shared:fuzzCorpusTest && exit 0
+            echo "attempt $attempt failed" >&2
+            sleep $((attempt * 120))
+          done
+          exit 1
+
+  fuzz:
+    needs: deps
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -35,7 +86,14 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-          cache: gradle
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-fuzz-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', 'gradle/libs.versions.toml') }}
+          fail-on-cache-miss: true
 
       - name: Install Android SDK platform
         # Gradle configures :android even when only running :shared tasks.
@@ -49,12 +107,12 @@ jobs:
           sudo apt-get install -y libsodium-dev
 
       - name: Build fuzz targets
-        # Retried: a dependency download that fails transiently would otherwise fail the run.
+        # Dependencies come from the deps job's cache; retried in case one is still fetched.
         run: |
           for attempt in 1 2 3; do
             ./gradlew :shared:compileFuzzKotlinJvm && exit 0
             echo "build attempt $attempt failed" >&2
-            sleep $((attempt * 30))
+            sleep $((attempt * 60))
           done
           exit 1
 
