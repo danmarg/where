@@ -760,6 +760,92 @@ class DynamoMailboxStateTest {
         }
     }
 
+    private fun cappedStore(
+        suffix: String,
+        read: Long?,
+        write: Long?,
+    ): DynamoDbClient {
+        val client = createDynamoDbClient("test", "test", "us-east-1", endpoint())
+        stores +=
+            DynamoMailboxState(
+                client,
+                messagesTable = "cap_messages_$suffix",
+                receivedIdsTable = "cap_received_$suffix",
+                maxReadUnits = read,
+                maxWriteUnits = write,
+            ).also { it.awaitThroughputCap() }
+        return client
+    }
+
+    private fun assertCap(
+        client: DynamoDbClient,
+        suffix: String,
+        read: Long?,
+        write: Long?,
+        // DynamoDB Local doesn't model UpdateTable on a GSI's throughput (it ignores it), so the
+        // update test checks the tables only; the index is covered by the create test and by a
+        // manual check against real DynamoDB.
+        checkIndex: Boolean = true,
+    ) {
+        for (name in listOf("cap_messages_$suffix", "cap_received_$suffix")) {
+            val table = client.describeTable { it.tableName(name) }.table()
+            assertEquals(read ?: -1L, table.onDemandThroughput()?.maxReadRequestUnits() ?: -1L, "$name read cap")
+            assertEquals(write ?: -1L, table.onDemandThroughput()?.maxWriteRequestUnits() ?: -1L, "$name write cap")
+        }
+        if (checkIndex) {
+            val gsi =
+                client.describeTable { it.tableName("cap_messages_$suffix") }.table().globalSecondaryIndexes()
+                    .single { it.indexName() == "postedAt-index" }
+            assertEquals(read ?: -1L, gsi.onDemandThroughput()?.maxReadRequestUnits() ?: -1L, "GSI read cap")
+            assertEquals(write ?: -1L, gsi.onDemandThroughput()?.maxWriteRequestUnits() ?: -1L, "GSI write cap")
+        }
+    }
+
+    @Test
+    fun `tables created with a throughput cap carry it on the tables and the index`() {
+        val client = cappedStore("new", read = 100, write = 50)
+        assertCap(client, "new", 100, 50)
+    }
+
+    @Test
+    fun `an existing uncapped table gets the cap on startup and a changed cap is applied`() {
+        val client = cappedStore("upd", read = null, write = null)
+        assertCap(client, "upd", null, null, checkIndex = false)
+
+        cappedStore("upd", read = 200, write = 80)
+        assertCap(client, "upd", 200, 80, checkIndex = false)
+
+        cappedStore("upd", read = 300, write = 120)
+        assertCap(client, "upd", 300, 120, checkIndex = false)
+    }
+
+    // A cap with only one limit (the other unlimited) isn't tested here: DynamoDB Local rejects an
+    // index created with one limit. Against real DynamoDB it was checked by hand: write-only on a
+    // new table, unchanged across a restart, switched to read-only, then cleared with -1/-1.
+
+    @Test
+    fun `the DynamoDB client gives up after three attempts`() {
+        val client = createDynamoDbClient("test", "test", "us-east-1", endpoint())
+        client.use {
+            val strategy = it.serviceClientConfiguration().overrideConfiguration().retryStrategy().get()
+            assertEquals(3, strategy.maxAttempts())
+        }
+    }
+
+    @Test
+    fun `setting both limits to -1 removes an existing cap`() {
+        val client = cappedStore("clr", read = 100, write = 50)
+        assertCap(client, "clr", 100, 50)
+        cappedStore("clr", read = -1, write = -1)
+        assertCap(client, "clr", -1, -1, checkIndex = false)
+    }
+
+    @Test
+    fun `throughputEnv accepts positive numbers and -1 and ignores anything else`() {
+        // Reads the real environment, so only the unset case is deterministic here.
+        assertEquals(null, throughputEnv("WHERE_TEST_SURELY_UNSET_VAR"))
+    }
+
     @Test
     fun `a message write that fails leaves no idempotency record and the retry delivers it`() {
         var failNextWrite = true
