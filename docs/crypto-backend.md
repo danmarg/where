@@ -92,21 +92,28 @@ security-critical code we would own, with no constant-time guarantee on the JVM.
 
 **How we get it.**
 1. **The bindings.** The ionspin bindings do not wrap these functions: 0.9.5 predates libsodium
-   1.0.22, and 0.9.6 (Nov 2026) bundles a libsodium that has the header, but its function list
-   (`supported_bindings_list.md`) has no `kem` entries. The first strategy is an upstream pull request
+   1.0.22, and 0.9.6 (Nov 2026) bundles libsodium 1.0.22 with the ML-KEM symbols on the JVM
+   (all four desktop libraries) and iOS (the `libsodium.a` in both klibs) but still 1.0.20, with none,
+   on Android (all four ABIs in the AAR, checked on the published 0.9.6 artifacts). Its function list
+   (`supported_bindings_list.md`) has no `kem` entries on any platform. No issue or pull request for
+   ML-KEM exists upstream (searched). The first strategy is an upstream pull request
    adding them, written by a person: the project does not accept LLM-generated or LLM-assisted
    contributions.
 2. **If that does not land in time.** We pin 0.9.6 and declare the four functions ourselves in a thin
-   `expect`/`actual` layer (JNA on Android and the JVM, cinterop on iOS) over the libsodium that
-   0.9.6 bundles. The iOS side is unverified: our cinterop must resolve against the static libsodium
-   that ionspin's klib links. If it cannot, the fallback is mlkem-native, vendored as C source and built
+   `expect`/`actual` layer (JNA on the JVM, cinterop on iOS) over the libsodium that 0.9.6 bundles.
+   That works for the JVM and iOS as bundled; the iOS cinterop must still resolve against the static
+   libsodium that ionspin's klib links, which is unverified. **Android is the gap:** the AAR's
+   libsodium has no ML-KEM, so we would need a libsodium 1.0.22 or later built for the four Android
+   ABIs ourselves (ionspin's `sodiumWrapper` scripts do this), or a later ionspin release that
+   rebuilds it. If that is not practical, the fallback is mlkem-native, vendored as C source and built
    for each target ourselves.
 3. **The Kotlin upgrade.** ionspin 0.9.6 targets Kotlin 2.4.21; we are on 2.1.20. Taking it means a
    Kotlin upgrade (and AGP, Compose, detekt and the other plugins that move with it), done as its own
    change before any ML-KEM code. The libsodium pin stays `strictly`.
 4. **The libsodium that is loaded.** The desktop JVM and CI load the system libsodium (1.0.18 on CI's
-   Ubuntu), which has no ML-KEM. Tests that exercise it need 1.0.22 or later: a bundled library or a
-   build in CI. The Android AAR bundles 1.0.20 today, and moves with the bindings.
+   Ubuntu), which has no ML-KEM, even though the 0.9.6 JVM jar bundles 1.0.22. Whether the bindings
+   prefer the bundled library is to be checked; tests that exercise ML-KEM need 1.0.22 or later to be
+   the one loaded.
 
 **Requirements** (any backend, including the fallback)
 - JVM, Android (all four ABIs) and iOS (device and simulator), behind `expect`/`actual` like the
