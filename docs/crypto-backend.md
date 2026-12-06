@@ -64,8 +64,8 @@ in libsodium.
 
 ## Revisit when
 
-- we add post-quantum key agreement (e.g. hybrid X25519 + ML-KEM). The pinned libsodium has no ML-KEM (upstream 1.0.22 adds it, see below);
-  libcrux has verified ML-KEM, so that is a point to reconsider the choice;
+- we add post-quantum key agreement (e.g. hybrid X25519 + ML-KEM). That trigger has fired; see
+  *Decision: ML-KEM for protocol version 2* below;
 - the bindings go unmaintained, or block a Kotlin or AGP upgrade;
 - a libsodium advisory affects a primitive we use and no bindings release follows promptly.
 
@@ -75,38 +75,59 @@ Bump `libsodium` in the catalog, then run `:shared:jvmTest`, `:shared:iosSimulat
 `:shared:fuzzCorpusTest` and `./compat-test.sh`. Note the bundled libsodium versions here (for
 Android, `strings libsodium.so | grep '^1\.0\.'` on the AAR's `jni/` libraries).
 
-## Open: an ML-KEM backend for protocol version 2
+## Decision: ML-KEM for protocol version 2
 
 The trigger in *Revisit when* has fired: the proposed version 2 bootstrap (spec §4.5) needs
-ML-KEM-768, and the libsodium we pin and its binding expose none. **No library has been chosen, and this blocks implementing
-version 2.** The decision is recorded here once made.
+ML-KEM-768. **Decision: stay on libsodium, at 1.0.22 or later, and use its
+`crypto_kem_mlkem768_*` functions.** Upstream libsodium 1.0.22 added them. Of these, version 2 uses
+`crypto_kem_mlkem768_seed_keypair` (64-byte seed, `d` then `z`), `crypto_kem_mlkem768_enc_deterministic`
+(32-byte seed, the `m` of FIPS 203), `crypto_kem_mlkem768_enc` and `crypto_kem_mlkem768_dec`. This is
+the `(d, z)` and `m` shape the spec asks for (spec §4.5.7), it keeps the one native dependency, and
+the primitive is shared with the rest of the crypto backend.
 
-**Requirements**
+**Why.** The alternatives each add a second native build or second implementation: mlkem-native or
+libcrux need their own JNI and cinterop across four Android ABIs, three iOS targets and desktop;
+Bouncy Castle has no iOS, and CryptoKit needs a very recent OS; a pure-Kotlin version is
+security-critical code we would own, with no constant-time guarantee on the JVM.
+
+**How we get it.**
+1. **The bindings.** The ionspin bindings do not wrap these functions: 0.9.5 predates libsodium
+   1.0.22, and 0.9.6 (Nov 2026) bundles a libsodium that has the header, but its function list
+   (`supported_bindings_list.md`) has no `kem` entries. The first strategy is an upstream pull request
+   adding them, written by a person: the project does not accept LLM-generated or LLM-assisted
+   contributions.
+2. **If that does not land in time.** We pin 0.9.6 and declare the four functions ourselves in a thin
+   `expect`/`actual` layer (JNA on Android and the JVM, cinterop on iOS) over the libsodium that
+   0.9.6 bundles. The iOS side is unverified: our cinterop must resolve against the static libsodium
+   that ionspin's klib links. If it cannot, the fallback is mlkem-native, vendored as C source and built
+   for each target ourselves.
+3. **The Kotlin upgrade.** ionspin 0.9.6 targets Kotlin 2.4.21; we are on 2.1.20. Taking it means a
+   Kotlin upgrade (and AGP, Compose, detekt and the other plugins that move with it), done as its own
+   change before any ML-KEM code. The libsodium pin stays `strictly`.
+4. **The libsodium that is loaded.** The desktop JVM and CI load the system libsodium (1.0.18 on CI's
+   Ubuntu), which has no ML-KEM. Tests that exercise it need 1.0.22 or later: a bundled library or a
+   build in CI. The Android AAR bundles 1.0.20 today, and moves with the bindings.
+
+**Requirements** (any backend, including the fallback)
 - JVM, Android (all four ABIs) and iOS (device and simulator), behind `expect`/`actual` like the
   rest of `CryptoPrimitives.kt`.
-- The deterministic FIPS 203 internals, `KeyGen_internal(d, z)` and `Encaps_internal(ek, m)`, so
-  the golden transcript can replay every party's randomness (spec §4.5.7). Production uses them too, a deliberate departure from FIPS 203's guidance, so a FIPS 140-validated module that exposes only the randomized interfaces does not qualify as specified.
-- Performs or exposes the FIPS 203 §7.2 encapsulation-key check (modulus check), which Bob must run on `kem_ek` (spec §4.5.3 step 2) and `Encaps_internal` does not do.
-- Passes the ML-KEM known-answer vectors (NIST ACVP) on each platform, in CI, as Wycheproof does
-  for the other primitives.
+- Deterministic `KeyGen_internal(d, z)` and `Encaps_internal(ek, m)`, so the golden transcript can
+  replay every party's randomness (spec §4.5.7). Production uses them too, a deliberate departure
+  from FIPS 203's guidance, so a FIPS 140-validated module that exposes only the randomized
+  interfaces does not qualify as specified.
+- The FIPS 203 §7.2 encapsulation-key check (modulus check), which Bob must run on `kem_ek` (spec
+  §4.5.3 step 2) and `Encaps_internal` does not do. libsodium's `crypto_kem_mlkem768_enc` and
+  `_enc_deterministic` are to be checked for whether they perform it; if not, we do it ourselves.
+- Passes the ML-KEM known-answer vectors (NIST ACVP) on each platform, in CI, as Wycheproof does for
+  the other primitives, including the `d || z` seed order of `seed_keypair`.
 - Constant-time decapsulation with implicit rejection, and a maintained upstream.
-- Builds reproducibly for F-Droid with no Play Services. A native dependency adds build matrix
-  (four Android ABIs, three iOS targets, desktop) that we would own.
-- Supports ML-KEM-768. All three parameter sets would be useful, so that 1024 stays a choice (spec §13).
+- Builds reproducibly for F-Droid with no Play Services.
 
-**Candidates to evaluate.** Except for libsodium, no API below has been checked against its source.
-- *libsodium 1.0.22 or later* (upstream): its `crypto_kem_mlkem768.h` declares `crypto_kem_mlkem768_seed_keypair` (64-byte seed) and `crypto_kem_mlkem768_enc_deterministic` (32-byte seed), which match the `(d, z)` and `m` inputs above, and it keeps the existing dependency. Not yet checked: whether the ionspin binding (pinned at 0.9.5) exposes these or has a release that does. The libsodium versions loaded today are lower (1.0.20 in the Android AAR, the system library on desktop and CI), so both would need to move. It offers only ML-KEM-768 (and X-Wing), no 512 or 1024, so it does not meet the wish above to keep all three parameter sets open. If the binding lags, this is a candidate for a thin cinterop/JNI layer rather than a new library.
-- *mlkem-native* (C, from the PQ Code Package; described as formally verified): believed to
-  have derandomized keypair and encapsulation entry points. Needs JNI and cinterop glue, which is
-  the cost the HACL\*/libcrux section above describes.
-- *libcrux-ml-kem* (Rust, verified): the option the earlier decision named. Same glue cost.
-- *Bouncy Castle* (JVM and Android only): no iOS. Deterministic use would need a fixed
-  `SecureRandom`, if it works at all.
-- *KyberKotlin* (Kotlin Multiplatform): its published examples show no seed input.
-- *Apple CryptoKit* (iOS only, recent OS versions): unlikely to expose the deterministic internals.
-- A pure-Kotlin implementation of our own, checked against the vectors: no native glue, but
-  security-critical code we would write and own.
+**Parameter set.** libsodium offers ML-KEM-768 (and X-Wing), not 512 or 1024. The spec fixes
+ML-KEM-768 (spec §13), so this fits. Moving to 1024 changes the spec first, because the golden
+transcript follows it, and would mean a different backend.
 
-The spec fixes ML-KEM-768 (spec §13). If the evaluation shows only 1024 is practical, that
-changes the spec and must be decided before implementation, since the golden transcript follows it.
-
+**Not required of it.** The golden transcript needs only the deterministic functions above. If a
+future backend cannot provide them, the transcript could take the ML-KEM outputs as recorded data
+through a swappable KEM interface, with the ACVP vectors covering ML-KEM itself. That tests the
+protocol logic but not a byte-for-byte replay, so it is a weaker vector and not the plan.
