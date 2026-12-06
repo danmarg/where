@@ -1,17 +1,24 @@
 (* Where protocol version 2: hybrid X25519 + ML-KEM-768 bootstrap.
    Symbolic (Dolev-Yao) model of docs/e2ee-location-sync.md §4.5.
 
-   This library holds the protocol; each scenario file (scenario_*.pv) picks
-   the attacker's powers and states its queries. Run with ./run.sh.
+   This library holds the protocol; matrix.pv.in (one cell per combination of
+   invite state and broken primitive) and scenario_*.pv (the negative control)
+   pick the attacker's powers and state the queries. Run with ./run.sh.
 
    Modelled:
      - Alice's invite (EK_A.pub, discovery_secret) over a private out-of-band
-       channel, optionally leaked to the attacker (a shared URL, a photo).
+       channel, optionally leaked to the attacker (a shared URL, a photo), or
+       optionally replaced in transit (Bob then reads it from the public
+       channel, so the attacker can supply any invite it can build).
      - The KemKeyOffer over the public channel, and Bob's check of kem_ek
        against the commitment discovery_secret = H(InviteCommit, EK_A.pub, kem_ek).
      - Bob's encapsulation, the handshake hash, the hybrid SK, the key
        confirmation, the Safety Number, and one message each side sends
        under a key derived from SK.
+     - What the server sees besides the handshake: the discovery and offer
+       tokens (HKDF of discovery_secret), the fingerprint of EK_A.pub (as a
+       worst case; it is only ever an input to deriving routing tokens), and the routing token, which
+       is derived from both fingerprints.
      - Breaking X25519 as an oracle that returns the exponent of g^x for any
        g^x the attacker supplies (discrete log), and breaking ML-KEM as an
        oracle that returns the secret key for any public key.
@@ -25,6 +32,12 @@
      - ML-KEM is an ideal KEM. Implicit rejection is modelled as
        decapsulation failure: in both cases a forged kem_ct makes key
        confirmation fail.
+     - One honest scanner per invite (the invite is output once), and Alice
+       reads one KeyExchangeInit, where §4.5.4 step 2 has her try each. Two
+       honest scanners of one invite are not modelled.
+     - A symbolic model cannot see entropy or guessing: that a hash of
+       EK_A.pub does not reveal it, and that nothing writes it to a log, are
+       assumptions here, not results (spec §4.5.8).
      - The X25519 low-order check, key deletion (forward secrecy), the
        ratchet after the handshake, mailboxes, msgIds and the encrypted name
        are not modelled. *)
@@ -60,7 +73,9 @@ fun ksess(key): key.                         (* any session key derived from SK 
 fun senc(key, bitstring): bitstring.
 reduc forall k: key, m: bitstring; sdec(k, senc(k, m)) = m.
 
+fun ktok(key, bitstring): bitstring.         (* routing token from the root key *)
 const L_commit, L_hs, L_sk, L_confirm, L_sn: bitstring.
+const L_tok_disc, L_tok_offer, L_fp: bitstring.
 
 (* Breaking oracles: switched on per scenario *)
 reduc forall x: exponent; dlog(exp(g, x)) = x [private].
@@ -75,6 +90,8 @@ event BobInit(G, G, bitstring, key).      (* EK_A.pub, EK_B.pub, handshake_hash,
 event AliceAccept(G, G, bitstring, key).
 event BobSN(bitstring, key).              (* Safety Number, SK *)
 event AliceSN(bitstring, key).
+event InviteDS(bitstring).                (* discovery_secret, to ask whether the attacker learns it *)
+event InviteKey(G).                       (* EK_A.pub, likewise *)
 
 let Alice(leakInvite: bool) =
   new a: exponent;
@@ -82,9 +99,16 @@ let Alice(leakInvite: bool) =
   let ekA = exp(g, a) in
   let kemek = kempk_of(ks) in
   let ds = H((L_commit, ekA, kemek)) in                   (* §4.5.2 step 2 *)
-  out(cq, (ekA, ds));                                     (* the invite *)
+  event InviteKey(ekA);
+  event InviteDS(ds);
   (
-    (if leakInvite then out(c, (ekA, ds)))
+    out(cq, (ekA, ds))                                    (* the invite *)
+  | (if leakInvite then out(c, (ekA, ds)))
+    (* Everything derived from the invite that the server sees (§4.2, §4.5.2):
+       the discovery token and the offer token, both HKDF outputs of ds. *)
+  | out(c, kdf(ds, L_tok_disc))
+  | out(c, kdf(ds, L_tok_offer))
+  | out(c, H((L_fp, ekA)))
   | (
     out(c, kemek);                                        (* KemKeyOffer *)
     in(c, (ekB: G, ct: bitstring, conf: bitstring));      (* KeyExchangeInit *)
@@ -96,11 +120,15 @@ let Alice(leakInvite: bool) =
     let sn = H((L_sn, ekA, ekB, hh)) in                   (* §4.5.3 step 8 *)
     event AliceAccept(ekA, ekB, hh, sk);
     event AliceSN(sn, sk);
+    (* A routing token carries both fingerprints, SHA-256 of each public key (§8.3). *)
+    out(c, ktok(sk, (H((L_fp, ekA)), H((L_fp, ekB)))));
     out(c, senc(ksess(sk), secretA))
   )).
 
-let Bob(checkCommit: bool) =
-  in(cq, (ekA: G, ds: bitstring));                        (* scan *)
+(* inviteCh is the private out-of-band channel, or the public one when the
+   attacker can also change the invite in transit. *)
+let Bob(inviteCh: channel, checkCommit: bool) =
+  in(inviteCh, (ekA: G, ds: bitstring));                  (* scan *)
   in(c, kemek: kempk);                                    (* fetched offer *)
   if (not(checkCommit)) || ds = H((L_commit, ekA, kemek)) then   (* §4.5.3 step 2 *)
   new b: exponent;
@@ -115,12 +143,16 @@ let Bob(checkCommit: bool) =
   event BobInit(ekA, ekB, hh, sk);
   event BobSN(sn, sk);
   out(c, (ekB, ct, mac(kconf(sk), (L_confirm, hh))));
+  out(c, ktok(sk, (H((L_fp, ekA)), H((L_fp, ekB)))));
   out(c, senc(ksess(sk), secretB)).
 
-(* checkCommit is true in every real scenario; false only in the negative
+(* leakInvite: the attacker can read the invite.
+   tamperInvite: it can also replace the invite before Bob scans it, so Bob
+   reads it from the public channel (this implies leakInvite).
+   checkCommit is true in every real scenario; false only in the negative
    control that shows the commitment check is what stops the MITM. *)
-let Main(leakInvite: bool, breakDH: bool, breakKEM: bool, checkCommit: bool) =
-    (! Alice(leakInvite))
-  | (! Bob(checkCommit))
+let Main(leakInvite: bool, tamperInvite: bool, breakDH: bool, breakKEM: bool, checkCommit: bool) =
+    (! Alice(leakInvite || tamperInvite))
+  | (if tamperInvite then (! Bob(c, checkCommit)) else (! Bob(cq, checkCommit)))
   | (if breakDH then DHBreaker)
   | (if breakKEM then KEMBreaker).

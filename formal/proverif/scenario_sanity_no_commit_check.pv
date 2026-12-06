@@ -1,17 +1,29 @@
-(* Negative control for scenario_pq_with_invite: the same attacker (X25519
-   broken in real time, invite leaked), but Bob skips the check of kem_ek
-   against the invite's commitment (§4.5.2 step 2).
+(* Negative control for the matrix cell (invite leaked, X25519 broken, ML-KEM
+   intact): the same attacker, but Bob skips the check of kem_ek
+   against the invite's commitment (§4.5.3 step 2).
 
    Expected:
    - attacker(secretB) is false: the attacker offers its own KEM key and
      learns Bob's SK, so the commitment is what prevents this attack.
    - The Safety Number query is still true: the substituted key enters Bob's
      handshake_hash but not Alice's, so their Safety Numbers differ and the
-     attack is detectable. This is the "defence in depth" of §4.5.6. *)
+     attack is detectable. Without the commitment check the Safety Number is the only thing that detects it (§4.5.6).
+   - A pairing with matching Safety Numbers is still reachable (the query
+     above is not vacuous): expected result false. *)
 
 query attacker(secretB).
 
 query sn: bitstring, k: key;
   event(AliceSN(sn, k)) && event(BobSN(sn, k)) && attacker(k) ==> false.
 
-process Main(true, true, false, false)
+query sn: bitstring, k: key;
+  event(AliceSN(sn, k)) && event(BobSN(sn, k)) ==> false.
+
+(* The two queries below have teeth: with handshake_hash removed from the Safety
+   Number, the attacker knows Bob's key and the numbers still match, so both fail. *)
+query sn: bitstring, k1: key, k2: key;
+  event(AliceSN(sn, k1)) && event(BobSN(sn, k2)) ==> k1 = k2.
+query sn: bitstring, k1: key, k2: key;
+  event(AliceSN(sn, k1)) && event(BobSN(sn, k2)) && attacker(k2) ==> false.
+
+process Main(true, false, true, false, false)
