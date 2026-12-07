@@ -841,9 +841,106 @@ class DynamoMailboxStateTest {
     }
 
     @Test
-    fun `throughputEnv accepts positive numbers and -1 and ignores anything else`() {
-        // Reads the real environment, so only the unset case is deterministic here.
-        assertEquals(null, throughputEnv("WHERE_TEST_SURELY_UNSET_VAR"))
+    fun `throughput limits parse positive numbers and -1 and ignore anything else`() {
+        assertEquals(null, parseThroughputUnits("X", null))
+        assertEquals(null, parseThroughputUnits("X", ""))
+        assertEquals(null, parseThroughputUnits("X", "   "))
+        assertEquals(100L, parseThroughputUnits("X", "100"))
+        assertEquals(100L, parseThroughputUnits("X", " 100 "))
+        assertEquals(1L, parseThroughputUnits("X", "1"))
+        assertEquals(-1L, parseThroughputUnits("X", "-1"))
+        assertEquals(40_000L, parseThroughputUnits("X", "40000"))
+        for (bad in listOf("0", "-2", "-100", "abc", "1.5", "1e3", "100 units", "99999999999999999999")) {
+            assertEquals(null, parseThroughputUnits("X", bad), "'$bad' should be ignored")
+        }
+    }
+
+    /**
+     * A capped store whose background update runs against [intercept], retrying after 10 ms and
+     * waiting at most [idleTimeoutMs] for a table to settle. The tables are created uncapped first,
+     * so the cap goes through the update path. Returns a plain client for the test's own reads.
+     */
+    private fun cappedStoreWith(
+        suffix: String,
+        read: Long,
+        write: Long,
+        idleTimeoutMs: Long = 5_000L,
+        intercept: (String, Array<Any?>) -> Any?,
+    ): Pair<DynamoDbClient, DynamoMailboxState> {
+        val plain = createDynamoDbClient("test", "test", "us-east-1", endpoint())
+        stores += DynamoMailboxState(plain, messagesTable = "cap_messages_$suffix", receivedIdsTable = "cap_received_$suffix")
+        val state =
+            DynamoMailboxState(
+                intercepting(createDynamoDbClient("test", "test", "us-east-1", endpoint()), intercept),
+                messagesTable = "cap_messages_$suffix",
+                receivedIdsTable = "cap_received_$suffix",
+                maxReadUnits = read,
+                maxWriteUnits = write,
+                capIdleTimeoutMs = idleTimeoutMs,
+                capRetryDelaysMs = listOf(10L),
+            )
+        stores += state
+        return plain to state
+    }
+
+    private fun failUpdateTableCall(
+        n: Int,
+        counter: java.util.concurrent.atomic.AtomicInteger,
+    ): (String, Array<Any?>) -> Any? =
+        { name, _ ->
+            if (name == "updateTable" && counter.incrementAndGet() == n) {
+                throw software.amazon.awssdk.services.dynamodb.model.DynamoDbException.builder().message("simulated failure").build()
+            }
+            null
+        }
+
+    @Test
+    fun `a failed first update is retried until the cap is in place`() {
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val (client, state) = cappedStoreWith("f1", 100, 50, intercept = failUpdateTableCall(1, calls))
+        state.awaitThroughputCap()
+        assertTrue(state.throughputCapApplied, "cap should be applied after the retry")
+        assertTrue(calls.get() > 1, "the failed call should have been retried")
+        assertCap(client, "f1", 100, 50, checkIndex = false)
+    }
+
+    @Test
+    fun `a failed table update is retried until the cap is in place`() {
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        // The messages table's index update is call 1 and its table update call 2.
+        val (client, state) = cappedStoreWith("f2", 100, 50, intercept = failUpdateTableCall(2, calls))
+        state.awaitThroughputCap()
+        assertTrue(state.throughputCapApplied, "cap should be applied after the retry")
+        assertCap(client, "f2", 100, 50, checkIndex = false)
+    }
+
+    @Test
+    fun `a table that never settles is not updated and the cap stays unapplied until it does`() {
+        val updates = java.util.concurrent.atomic.AtomicInteger()
+        val stuck = java.util.concurrent.atomic.AtomicBoolean(true)
+        val real = createDynamoDbClient("test", "test", "us-east-1", endpoint())
+        val (client, state) =
+            cappedStoreWith("idle", 100, 50, idleTimeoutMs = 50L) { name, args ->
+                if (name == "updateTable") updates.incrementAndGet()
+                // Only the background thread sees the table stuck UPDATING; construction and the
+                // test's own reads are untouched.
+                if (name == "describeTable" && stuck.get() && Thread.currentThread().name == "dynamo-throughput-cap") {
+                    val resp = real.describeTable(args[0] as software.amazon.awssdk.services.dynamodb.model.DescribeTableRequest)
+                    val updating = software.amazon.awssdk.services.dynamodb.model.TableStatus.UPDATING
+                    resp.toBuilder().table(resp.table().toBuilder().tableStatus(updating).build()).build()
+                } else {
+                    null
+                }
+            }
+        state.awaitThroughputCap(500L)
+        assertFalse(state.throughputCapApplied, "must not report the cap applied while the table is still updating")
+        assertEquals(0, updates.get(), "must not issue an update against a table that isn't idle")
+        assertCap(client, "idle", null, null, checkIndex = false)
+
+        stuck.set(false)
+        state.awaitThroughputCap()
+        assertTrue(state.throughputCapApplied, "once the table settles the retry applies the cap")
+        assertCap(client, "idle", 100, 50, checkIndex = false)
     }
 
     @Test

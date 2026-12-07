@@ -509,6 +509,10 @@ internal object CompactPayload {
     }
 }
 
+/** A table or index was still not ACTIVE when the wait for it ran out. */
+internal class TableNotIdleException(table: String, waitedMs: Long) :
+    Exception("$table still updating after ${waitedMs / 1000}s")
+
 /**
  * DynamoDB-backed mailbox store. Two tables, mirroring the same split PostgresMailboxState used
  * and for the same reason: mailbox_received_ids must outlive message deletion, so idempotency
@@ -552,6 +556,10 @@ class DynamoMailboxState(
     // of traffic gets throttled instead of billed without limit. null = uncapped.
     private val maxReadUnits: Long? = null,
     private val maxWriteUnits: Long? = null,
+    // How long the background cap update waits for a table to settle, and how long it waits before
+    // each retry after a failed attempt (the last delay repeats). Parameters so tests can shorten them.
+    private val capIdleTimeoutMs: Long = TABLE_IDLE_TIMEOUT_MS,
+    private val capRetryDelaysMs: List<Long> = CAP_RETRY_DELAYS_MS,
     private val clock: () -> Long = System::currentTimeMillis,
 ) : MailboxStore {
     private val locks = StripedLocks()
@@ -582,31 +590,59 @@ class DynamoMailboxState(
 
     // Applies the throughput cap to tables that already exist. Off the startup path because an
     // index update takes minutes and the server would otherwise not listen for that long; until it
-    // finishes the tables keep their previous cap (or none).
+    // finishes the tables keep their previous cap (or none). Retries until it succeeds, so a
+    // transient failure doesn't leave the tables uncapped until the next deploy.
     private var capThread: Thread? = null
+
+    /** True once the configured cap is confirmed on both tables (never true when none is configured). */
+    @Volatile
+    internal var throughputCapApplied = false
+        private set
 
     init {
         ensureTable(messagesTable, withPostedAtIndex = true)
         ensureTable(receivedIdsTable, withPostedAtIndex = false)
-        if (onDemandCap() != null) {
+        if (onDemandCap() == null) {
+            capLog.info("DynamoDB throughput cap: not configured; existing tables are left as they are")
+        } else {
+            capLog.info(
+                "DynamoDB throughput cap: read=${capUnits(maxReadUnits)}, write=${capUnits(maxWriteUnits)}; applying in the background",
+            )
             capThread =
-                Thread(
-                    {
-                        try {
-                            ensureThroughputCap(messagesTable, withPostedAtIndex = true)
-                            ensureThroughputCap(receivedIdsTable, withPostedAtIndex = false)
-                        } catch (_: InterruptedException) {
-                            // close() while an update was still being awaited.
-                        } catch (e: Exception) {
-                            LoggerFactory.getLogger("Server")
-                                .error("Could not apply throughput cap (${e::class.simpleName}); tables keep their previous cap")
-                        }
-                    },
-                    "dynamo-throughput-cap",
-                ).apply {
+                Thread(::applyThroughputCapWithRetries, "dynamo-throughput-cap").apply {
                     isDaemon = true
                     start()
                 }
+        }
+    }
+
+    private val capLog get() = LoggerFactory.getLogger("Server")
+
+    private fun capUnits(v: Long?) = if (v == null || v == UNLIMITED_UNITS) "unlimited" else v.toString()
+
+    private fun applyThroughputCapWithRetries() {
+        var attempt = 0
+        while (true) {
+            try {
+                ensureThroughputCap(messagesTable, withPostedAtIndex = true)
+                ensureThroughputCap(receivedIdsTable, withPostedAtIndex = false)
+                throughputCapApplied = true
+                capLog.info("DynamoDB throughput cap in place: read=${capUnits(maxReadUnits)}, write=${capUnits(maxWriteUnits)}")
+                return
+            } catch (_: InterruptedException) {
+                return // close() while an update was still being awaited.
+            } catch (e: Exception) {
+                val delayMs = capRetryDelaysMs[minOf(attempt++, capRetryDelaysMs.size - 1)]
+                capLog.error(
+                    "Could not apply throughput cap (${e::class.simpleName}: ${e.message}); " +
+                        "tables keep their previous cap; retrying in ${delayMs / 1000}s",
+                )
+                try {
+                    Thread.sleep(delayMs)
+                } catch (_: InterruptedException) {
+                    return
+                }
+            }
         }
     }
 
@@ -659,72 +695,69 @@ class DynamoMailboxState(
     }
 
     /**
-     * Applies the configured on-demand throughput cap to an existing table and its GSI. Checked on
-     * every startup (so a changed setting takes effect on redeploy) and best-effort like [ensureTtl]:
-     * missing UpdateTable permission logs an error rather than crash-looping. A table created by
-     * [createTable] already carries the cap, so this is a no-op for it.
+     * Applies the configured on-demand throughput cap to an existing table and its GSI, returning
+     * only when both are in place and settled. Throws if it can't (missing UpdateTable permission,
+     * a table that won't settle), for [applyThroughputCapWithRetries] to log and retry; every step
+     * checks the live state first, so a retry picks up wherever the last attempt stopped. A table
+     * created by [createTable] already carries the cap, so this changes nothing for it.
      */
     private fun ensureThroughputCap(
         tableName: String,
         withPostedAtIndex: Boolean,
     ) {
         val cap = onDemandCap() ?: return
-        try {
-            // A previous deploy's update may still be running; UpdateTable is refused while it is.
-            val table = awaitTableIdle(tableName)
+        // A previous deploy's update may still be running; UpdateTable is refused while it is.
+        var table = awaitTableIdle(tableName)
 
-            // DynamoDB reports an unlimited (or never set) limit as -1 or leaves it out.
-            fun OnDemandThroughput?.matches() =
-                (this?.maxReadRequestUnits() ?: UNLIMITED_UNITS) == cap.maxReadRequestUnits() &&
-                    (this?.maxWriteRequestUnits() ?: UNLIMITED_UNITS) == cap.maxWriteRequestUnits()
-            if (withPostedAtIndex) {
-                val gsi = table.globalSecondaryIndexes().firstOrNull { it.indexName() == POSTED_AT_INDEX_NAME }
-                if (gsi != null && !gsi.onDemandThroughput().matches()) {
-                    client.updateTable(
-                        UpdateTableRequest.builder()
-                            .tableName(tableName)
-                            .globalSecondaryIndexUpdates(
-                                GlobalSecondaryIndexUpdate.builder()
-                                    .update(
-                                        UpdateGlobalSecondaryIndexAction.builder()
-                                            .indexName(POSTED_AT_INDEX_NAME)
-                                            .onDemandThroughput(cap)
-                                            .build(),
-                                    )
-                                    .build(),
-                            )
-                            .build(),
-                    )
-                    // An index update leaves the index UPDATING for a minute or more, and the
-                    // table update below is refused until it finishes.
-                    awaitTableIdle(tableName)
-                }
+        // DynamoDB reports an unlimited (or never set) limit as -1 or leaves it out.
+        fun OnDemandThroughput?.matches() =
+            (this?.maxReadRequestUnits() ?: UNLIMITED_UNITS) == cap.maxReadRequestUnits() &&
+                (this?.maxWriteRequestUnits() ?: UNLIMITED_UNITS) == cap.maxWriteRequestUnits()
+        if (withPostedAtIndex) {
+            val gsi = table.globalSecondaryIndexes().firstOrNull { it.indexName() == POSTED_AT_INDEX_NAME }
+            if (gsi != null && !gsi.onDemandThroughput().matches()) {
+                client.updateTable(
+                    UpdateTableRequest.builder()
+                        .tableName(tableName)
+                        .globalSecondaryIndexUpdates(
+                            GlobalSecondaryIndexUpdate.builder()
+                                .update(
+                                    UpdateGlobalSecondaryIndexAction.builder()
+                                        .indexName(POSTED_AT_INDEX_NAME)
+                                        .onDemandThroughput(cap)
+                                        .build(),
+                                )
+                                .build(),
+                        )
+                        .build(),
+                )
+                // An index update leaves the index UPDATING for a minute or more, and the table
+                // update below is refused until it finishes. Decide the table step from the
+                // settled state, not the one read before the index update.
+                table = awaitTableIdle(tableName)
             }
-            if (!table.onDemandThroughput().matches()) {
-                client.updateTable(UpdateTableRequest.builder().tableName(tableName).onDemandThroughput(cap).build())
-                awaitTableIdle(tableName)
-            }
-        } catch (e: DynamoDbException) {
-            LoggerFactory.getLogger(
-                "Server",
-            ).error("Could not apply throughput cap to $tableName (${e::class.simpleName}); table is uncapped")
+        }
+        if (!table.onDemandThroughput().matches()) {
+            client.updateTable(UpdateTableRequest.builder().tableName(tableName).onDemandThroughput(cap).build())
+            awaitTableIdle(tableName)
         }
     }
 
     /**
-     * Polls until the table and all its indexes are ACTIVE, returning the final description. Gives up
-     * quietly after [TABLE_IDLE_TIMEOUT_MS] (a following UpdateTable then fails, is logged, and is
-     * retried on the next startup).
+     * Polls until the table and all its indexes are ACTIVE and returns that description. Throws
+     * [TableNotIdleException] if they aren't within [capIdleTimeoutMs], rather than handing back a
+     * table that is still changing.
      */
     private fun awaitTableIdle(tableName: String): TableDescription {
-        val deadline = System.currentTimeMillis() + TABLE_IDLE_TIMEOUT_MS
+        val deadline = System.currentTimeMillis() + capIdleTimeoutMs
         while (true) {
             val table = client.describeTable { it.tableName(tableName) }.table()
             val idle =
                 table.tableStatus() == TableStatus.ACTIVE &&
                     table.globalSecondaryIndexes().all { it.indexStatus() == IndexStatus.ACTIVE }
-            if (idle || System.currentTimeMillis() >= deadline) return table
-            Thread.sleep(TABLE_IDLE_POLL_MS)
+            if (idle) return table
+            if (System.currentTimeMillis() >= deadline) throw TableNotIdleException(tableName, capIdleTimeoutMs)
+            Thread.sleep(minOf(TABLE_IDLE_POLL_MS, capIdleTimeoutMs))
         }
     }
 
@@ -800,6 +833,10 @@ class DynamoMailboxState(
         const val UNLIMITED_UNITS = -1L
         const val TABLE_IDLE_TIMEOUT_MS = 10 * 60_000L
         const val TABLE_IDLE_POLL_MS = 2_000L
+
+        // Retry delays for the background cap update: 1, 5, 15, then every 30 minutes.
+        val CAP_RETRY_DELAYS_MS = listOf(60_000L, 5 * 60_000L, 15 * 60_000L, 30 * 60_000L)
+
         const val MAX_DEPTH_CACHE_ENTRIES = 50_000
 
         // drain()'s negative cache: an empty result is trusted this long, and not recorded within
@@ -1445,11 +1482,17 @@ private fun Result<HttpResponse>.describeFailure(): String =
  * set earlier. Blank means not configured; anything else is logged and ignored, so a typo in this
  * optional safety setting can't stop the server from starting.
  */
-internal fun throughputEnv(name: String): Long? {
-    val raw = System.getenv(name)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    val value = raw.toLongOrNull()
+internal fun throughputEnv(name: String): Long? = parseThroughputUnits(name, System.getenv(name))
+
+internal fun parseThroughputUnits(
+    name: String,
+    raw: String?,
+): Long? {
+    val text = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val value = text.toLongOrNull()
     if (value == null || value == 0L || value < -1L) {
-        LoggerFactory.getLogger("Server").warn("Ignoring $name: expected a positive number or -1, got a different value")
+        LoggerFactory.getLogger("Server")
+            .warn("Ignoring $name: expected a positive number or -1, got a different value; no cap is configured from it")
         return null
     }
     return value
