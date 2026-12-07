@@ -760,6 +760,214 @@ class DynamoMailboxStateTest {
         }
     }
 
+    private fun cappedStore(
+        suffix: String,
+        read: Long?,
+        write: Long?,
+    ): DynamoDbClient {
+        val client = createDynamoDbClient("test", "test", "us-east-1", endpoint())
+        stores +=
+            DynamoMailboxState(
+                client,
+                messagesTable = "cap_messages_$suffix",
+                receivedIdsTable = "cap_received_$suffix",
+                maxReadUnits = read,
+                maxWriteUnits = write,
+            ).also { it.awaitThroughputCap() }
+        return client
+    }
+
+    private fun assertCap(
+        client: DynamoDbClient,
+        suffix: String,
+        read: Long?,
+        write: Long?,
+        // DynamoDB Local doesn't model UpdateTable on a GSI's throughput (it ignores it), so the
+        // update test checks the tables only; the index is covered by the create test and by a
+        // manual check against real DynamoDB.
+        checkIndex: Boolean = true,
+    ) {
+        for (name in listOf("cap_messages_$suffix", "cap_received_$suffix")) {
+            val table = client.describeTable { it.tableName(name) }.table()
+            assertEquals(read ?: -1L, table.onDemandThroughput()?.maxReadRequestUnits() ?: -1L, "$name read cap")
+            assertEquals(write ?: -1L, table.onDemandThroughput()?.maxWriteRequestUnits() ?: -1L, "$name write cap")
+        }
+        if (checkIndex) {
+            val gsi =
+                client.describeTable { it.tableName("cap_messages_$suffix") }.table().globalSecondaryIndexes()
+                    .single { it.indexName() == "postedAt-index" }
+            assertEquals(read ?: -1L, gsi.onDemandThroughput()?.maxReadRequestUnits() ?: -1L, "GSI read cap")
+            assertEquals(write ?: -1L, gsi.onDemandThroughput()?.maxWriteRequestUnits() ?: -1L, "GSI write cap")
+        }
+    }
+
+    @Test
+    fun `tables created with a throughput cap carry it on the tables and the index`() {
+        val client = cappedStore("new", read = 100, write = 50)
+        assertCap(client, "new", 100, 50)
+    }
+
+    @Test
+    fun `an existing uncapped table gets the cap on startup and a changed cap is applied`() {
+        val client = cappedStore("upd", read = null, write = null)
+        assertCap(client, "upd", null, null, checkIndex = false)
+
+        cappedStore("upd", read = 200, write = 80)
+        assertCap(client, "upd", 200, 80, checkIndex = false)
+
+        cappedStore("upd", read = 300, write = 120)
+        assertCap(client, "upd", 300, 120, checkIndex = false)
+    }
+
+    @Test
+    fun `closing the store stops the cap thread even when the interrupt comes back as an SDK exception`() {
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val (_, state) =
+            cappedStoreWith("close", 100, 50) { name, _ ->
+                if (name == "describeTable" && Thread.currentThread().name == "dynamo-throughput-cap") {
+                    calls.incrementAndGet()
+                    // A request in flight when close() interrupts: the SDK reports it as an ordinary
+                    // client exception and the interrupt flag is gone.
+                    try {
+                        Thread.sleep(30)
+                    } catch (_: InterruptedException) {
+                    }
+                    throw SdkClientException.create("request aborted")
+                }
+                null
+            }
+        // Let it fail and retry a few times (10 ms retry delay), then close.
+        while (calls.get() < 3) Thread.sleep(10)
+        state.close()
+        val afterClose = calls.get()
+        Thread.sleep(300)
+        assertEquals(afterClose, calls.get(), "the cap thread kept retrying after close()")
+    }
+
+    // A cap with only one limit (the other unlimited) isn't tested here: DynamoDB Local rejects an
+    // index created with one limit. Against real DynamoDB it was checked by hand: write-only on a
+    // new table, unchanged across a restart, switched to read-only, then cleared with -1/-1.
+
+    @Test
+    fun `the DynamoDB client gives up after three attempts`() {
+        val client = createDynamoDbClient("test", "test", "us-east-1", endpoint())
+        client.use {
+            val strategy = it.serviceClientConfiguration().overrideConfiguration().retryStrategy().get()
+            assertEquals(3, strategy.maxAttempts())
+        }
+    }
+
+    @Test
+    fun `setting both limits to -1 removes an existing cap`() {
+        val client = cappedStore("clr", read = 100, write = 50)
+        assertCap(client, "clr", 100, 50)
+        cappedStore("clr", read = -1, write = -1)
+        assertCap(client, "clr", -1, -1, checkIndex = false)
+    }
+
+    @Test
+    fun `throughput limits parse positive numbers and -1 and ignore anything else`() {
+        assertEquals(null, parseThroughputUnits("X", null))
+        assertEquals(null, parseThroughputUnits("X", ""))
+        assertEquals(null, parseThroughputUnits("X", "   "))
+        assertEquals(100L, parseThroughputUnits("X", "100"))
+        assertEquals(100L, parseThroughputUnits("X", " 100 "))
+        assertEquals(1L, parseThroughputUnits("X", "1"))
+        assertEquals(-1L, parseThroughputUnits("X", "-1"))
+        assertEquals(40_000L, parseThroughputUnits("X", "40000"))
+        for (bad in listOf("0", "-2", "-100", "abc", "1.5", "1e3", "100 units", "99999999999999999999")) {
+            assertEquals(null, parseThroughputUnits("X", bad), "'$bad' should be ignored")
+        }
+    }
+
+    /**
+     * A capped store whose background update runs against [intercept], retrying after 10 ms and
+     * waiting at most [idleTimeoutMs] for a table to settle. The tables are created uncapped first,
+     * so the cap goes through the update path. Returns a plain client for the test's own reads.
+     */
+    private fun cappedStoreWith(
+        suffix: String,
+        read: Long,
+        write: Long,
+        idleTimeoutMs: Long = 5_000L,
+        intercept: (String, Array<Any?>) -> Any?,
+    ): Pair<DynamoDbClient, DynamoMailboxState> {
+        val plain = createDynamoDbClient("test", "test", "us-east-1", endpoint())
+        stores += DynamoMailboxState(plain, messagesTable = "cap_messages_$suffix", receivedIdsTable = "cap_received_$suffix")
+        val state =
+            DynamoMailboxState(
+                intercepting(createDynamoDbClient("test", "test", "us-east-1", endpoint()), intercept),
+                messagesTable = "cap_messages_$suffix",
+                receivedIdsTable = "cap_received_$suffix",
+                maxReadUnits = read,
+                maxWriteUnits = write,
+                capIdleTimeoutMs = idleTimeoutMs,
+                capRetryDelaysMs = listOf(10L),
+            )
+        stores += state
+        return plain to state
+    }
+
+    private fun failUpdateTableCall(
+        n: Int,
+        counter: java.util.concurrent.atomic.AtomicInteger,
+    ): (String, Array<Any?>) -> Any? =
+        { name, _ ->
+            if (name == "updateTable" && counter.incrementAndGet() == n) {
+                throw software.amazon.awssdk.services.dynamodb.model.DynamoDbException.builder().message("simulated failure").build()
+            }
+            null
+        }
+
+    @Test
+    fun `a failed first update is retried until the cap is in place`() {
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val (client, state) = cappedStoreWith("f1", 100, 50, intercept = failUpdateTableCall(1, calls))
+        state.awaitThroughputCap()
+        assertTrue(state.throughputCapApplied, "cap should be applied after the retry")
+        assertTrue(calls.get() > 1, "the failed call should have been retried")
+        assertCap(client, "f1", 100, 50, checkIndex = false)
+    }
+
+    @Test
+    fun `a failed table update is retried until the cap is in place`() {
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        // The messages table's index update is call 1 and its table update call 2.
+        val (client, state) = cappedStoreWith("f2", 100, 50, intercept = failUpdateTableCall(2, calls))
+        state.awaitThroughputCap()
+        assertTrue(state.throughputCapApplied, "cap should be applied after the retry")
+        assertCap(client, "f2", 100, 50, checkIndex = false)
+    }
+
+    @Test
+    fun `a table that never settles is not updated and the cap stays unapplied until it does`() {
+        val updates = java.util.concurrent.atomic.AtomicInteger()
+        val stuck = java.util.concurrent.atomic.AtomicBoolean(true)
+        val real = createDynamoDbClient("test", "test", "us-east-1", endpoint())
+        val (client, state) =
+            cappedStoreWith("idle", 100, 50, idleTimeoutMs = 50L) { name, args ->
+                if (name == "updateTable") updates.incrementAndGet()
+                // Only the background thread sees the table stuck UPDATING; construction and the
+                // test's own reads are untouched.
+                if (name == "describeTable" && stuck.get() && Thread.currentThread().name == "dynamo-throughput-cap") {
+                    val resp = real.describeTable(args[0] as software.amazon.awssdk.services.dynamodb.model.DescribeTableRequest)
+                    val updating = software.amazon.awssdk.services.dynamodb.model.TableStatus.UPDATING
+                    resp.toBuilder().table(resp.table().toBuilder().tableStatus(updating).build()).build()
+                } else {
+                    null
+                }
+            }
+        state.awaitThroughputCap(500L)
+        assertFalse(state.throughputCapApplied, "must not report the cap applied while the table is still updating")
+        assertEquals(0, updates.get(), "must not issue an update against a table that isn't idle")
+        assertCap(client, "idle", null, null, checkIndex = false)
+
+        stuck.set(false)
+        state.awaitThroughputCap()
+        assertTrue(state.throughputCapApplied, "once the table settles the retry applies the cap")
+        assertCap(client, "idle", 100, 50, checkIndex = false)
+    }
+
     @Test
     fun `a message write that fails leaves no idempotency record and the retry delivers it`() {
         var failNextWrite = true
