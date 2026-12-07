@@ -819,6 +819,31 @@ class DynamoMailboxStateTest {
         assertCap(client, "upd", 300, 120, checkIndex = false)
     }
 
+    @Test
+    fun `closing the store stops the cap thread even when the interrupt comes back as an SDK exception`() {
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val (_, state) =
+            cappedStoreWith("close", 100, 50) { name, _ ->
+                if (name == "describeTable" && Thread.currentThread().name == "dynamo-throughput-cap") {
+                    calls.incrementAndGet()
+                    // A request in flight when close() interrupts: the SDK reports it as an ordinary
+                    // client exception and the interrupt flag is gone.
+                    try {
+                        Thread.sleep(30)
+                    } catch (_: InterruptedException) {
+                    }
+                    throw SdkClientException.create("request aborted")
+                }
+                null
+            }
+        // Let it fail and retry a few times (10 ms retry delay), then close.
+        while (calls.get() < 3) Thread.sleep(10)
+        state.close()
+        val afterClose = calls.get()
+        Thread.sleep(300)
+        assertEquals(afterClose, calls.get(), "the cap thread kept retrying after close()")
+    }
+
     // A cap with only one limit (the other unlimited) isn't tested here: DynamoDB Local rejects an
     // index created with one limit. Against real DynamoDB it was checked by hand: write-only on a
     // new table, unchanged across a restart, switched to read-only, then cleared with -1/-1.

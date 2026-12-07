@@ -562,6 +562,10 @@ class DynamoMailboxState(
     private val capRetryDelaysMs: List<Long> = CAP_RETRY_DELAYS_MS,
     private val clock: () -> Long = System::currentTimeMillis,
 ) : MailboxStore {
+    init {
+        require(capRetryDelaysMs.isNotEmpty()) { "capRetryDelaysMs must not be empty" }
+    }
+
     private val locks = StripedLocks()
     private val depthCounts = ConcurrentHashMap<String, CachedDepth>()
 
@@ -593,6 +597,12 @@ class DynamoMailboxState(
     // finishes the tables keep their previous cap (or none). Retries until it succeeds, so a
     // transient failure doesn't leave the tables uncapped until the next deploy.
     private var capThread: Thread? = null
+    private val capLog = LoggerFactory.getLogger("Server")
+
+    // Set by close(): an interrupt that lands inside an SDK call comes back as an ordinary
+    // exception (the SDK wraps it), so the cap thread can't rely on seeing InterruptedException.
+    @Volatile
+    private var closed = false
 
     /** True once the configured cap is confirmed on both tables (never true when none is configured). */
     @Volatile
@@ -616,13 +626,11 @@ class DynamoMailboxState(
         }
     }
 
-    private val capLog get() = LoggerFactory.getLogger("Server")
-
     private fun capUnits(v: Long?) = if (v == null || v == UNLIMITED_UNITS) "unlimited" else v.toString()
 
     private fun applyThroughputCapWithRetries() {
         var attempt = 0
-        while (true) {
+        while (!closed) {
             try {
                 ensureThroughputCap(messagesTable, withPostedAtIndex = true)
                 ensureThroughputCap(receivedIdsTable, withPostedAtIndex = false)
@@ -632,6 +640,7 @@ class DynamoMailboxState(
             } catch (_: InterruptedException) {
                 return // close() while an update was still being awaited.
             } catch (e: Exception) {
+                if (closed) return // the failure is the client closing under us, not a real one.
                 val delayMs = capRetryDelaysMs[minOf(attempt++, capRetryDelaysMs.size - 1)]
                 capLog.error(
                     "Could not apply throughput cap (${e::class.simpleName}: ${e.message}); " +
@@ -1378,6 +1387,7 @@ class DynamoMailboxState(
     }
 
     override fun close() {
+        closed = true
         capThread?.let {
             it.interrupt()
             it.join(5_000L)
