@@ -23,6 +23,9 @@ insertFriend:
 INSERT OR REPLACE INTO Friends(id, name, sessionBlob, isInitiator, lastLat, lastLng, lastTs, lastRecvTs, isConfirmed, lastSentTs, lastPollTs, version, stationarySinceTs, stoppedAtTs, lastLocationRecvTs)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
+updateSessionBlob:
+UPDATE Friends SET sessionBlob = ? WHERE id = ?;
+
 deleteFriend:
 DELETE FROM Friends WHERE id = ?;
 

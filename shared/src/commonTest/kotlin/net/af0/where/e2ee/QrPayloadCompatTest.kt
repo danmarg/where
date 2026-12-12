@@ -109,8 +109,7 @@ class QrPayloadCompatTest {
 
             val (init, bobEntry) = bob.processScannedQr(scanned, "Bob")
             val aliceEntry = assertNotNull(alice.processKeyExchangeInit(init, "Bob", created.ekPub))
-            assertEquals(bobEntry.session.aliceEkPub, aliceEntry.session.aliceEkPub)
-            assertEquals(bobEntry.session.bobEkPub, aliceEntry.session.bobEkPub)
+            assertEquals(bobEntry.session.safetyNumberIkm, aliceEntry.session.safetyNumberIkm)
         }
 
     @Test
@@ -126,8 +125,7 @@ class QrPayloadCompatTest {
 
             val (init, bobEntry) = bob.processScannedQr(scanned, "Bob")
             val aliceEntry = assertNotNull(alice.processKeyExchangeInit(init, "Bob", created.ekPub))
-            assertEquals(bobEntry.session.aliceEkPub, aliceEntry.session.aliceEkPub)
-            assertEquals(bobEntry.session.bobEkPub, aliceEntry.session.bobEkPub)
+            assertEquals(bobEntry.session.safetyNumberIkm, aliceEntry.session.safetyNumberIkm)
         }
 
     // ---- old client, new invite ----------------------------------------------------------------

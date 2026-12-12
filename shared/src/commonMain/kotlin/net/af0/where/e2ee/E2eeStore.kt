@@ -81,11 +81,31 @@ internal class E2eeStore(
         // stays in the database untouched, for a later release to read; an invite row is deleted,
         // since it can never pair (and invites expire anyway).
         val skipped = mutableListOf<String>()
+        val migrated = mutableListOf<Pair<String, SessionState>>()
+        var migrationFailure: String? = null
         database.friendsQueries.getAllFriends().executeAsList().forEach { f ->
             try {
-                friends[f.id] = f.toEntry()
+                val decoded = SessionStateCodec.decode(json, f.sessionBlob.decodeToString())
+                friends[f.id] = f.toEntry(decoded.session)
+                if (decoded.migrated) migrated += f.id to decoded.session
             } catch (e: Exception) {
                 skipped += "friend ${f.id.take(8)} (${e::class.simpleName})"
+            }
+        }
+        // Write migrated sessions back at once, so the rows drop the old fields now, not at the
+        // friend's next save. (SQLite may keep the old row bytes in free pages or the WAL until
+        // they are reused, as it does for every superseded session.) The version is unchanged:
+        // the session is the same.
+        if (migrated.isNotEmpty()) {
+            try {
+                database.transaction {
+                    migrated.forEach { (id, session) ->
+                        database.friendsQueries.updateSessionBlob(SessionStateCodec.encode(json, session).encodeToByteArray(), id)
+                    }
+                }
+            } catch (e: Exception) {
+                // The in-memory sessions are already migrated; the next save of each rewrites it.
+                migrationFailure = "load: could not rewrite ${migrated.size} migrated session(s) (${e::class.simpleName})"
             }
         }
         database.invitesQueries.getAllPendingInvites().executeAsList().forEach { p ->
@@ -103,6 +123,7 @@ internal class E2eeStore(
                 .map { "${TimeSource.formatLocalTime(it.ts)} ${it.message}" }
         // Only the exception type: a decoding error's message can quote the stored JSON, keys included.
         skipped.filter { reportedSkips.add(it) }.forEach { addDiagnosticEvent("load: skipped unreadable $it") }
+        migrationFailure?.takeIf { reportedSkips.add(it) }?.let { addDiagnosticEvent(it) }
     }
 
     private fun reloadFromDb() {
@@ -260,7 +281,7 @@ internal class E2eeStore(
         database.friendsQueries.insertFriend(
             id = friendId,
             name = finalEntry.name,
-            sessionBlob = json.encodeToString(SessionState.serializer(), finalEntry.session).encodeToByteArray(),
+            sessionBlob = SessionStateCodec.encode(json, finalEntry.session).encodeToByteArray(),
             isInitiator = if (finalEntry.isInitiator) 1L else 0L,
             lastLat = finalEntry.lastLat,
             lastLng = finalEntry.lastLng,
@@ -338,10 +359,10 @@ internal class E2eeStore(
             createdAt = createdAt,
         )
 
-    private fun net.af0.where.db.Friends.toEntry() =
+    private fun net.af0.where.db.Friends.toEntry(session: SessionState) =
         FriendEntry(
             name = name,
-            session = json.decodeFromString(SessionState.serializer(), sessionBlob.decodeToString()),
+            session = session,
             isInitiator = isInitiator == 1L,
             lastLat = lastLat,
             lastLng = lastLng,

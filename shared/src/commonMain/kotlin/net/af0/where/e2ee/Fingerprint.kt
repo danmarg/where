@@ -10,27 +10,34 @@ package net.af0.where.e2ee
 internal fun fingerprint(ekPub: DhPublicKey): Fingerprint = Fingerprint(sha256(ekPub.bytes))
 
 /**
- * Safety number for out-of-band verification.
- * Returns the full 60-byte HKDF-SHA-256(ikm=SHA-256(lower_EK.pub || higher_EK.pub), info="Where-v1-SafetyNumber"),
- * where "lower/higher" is lexicographic order of the two bootstrap EK.pub values.
- *
- * IMPORTANT: callers must pass the *bootstrap* EK_A.pub and EK_B.pub (the keys
- * exchanged at pairing time), not the current-epoch ephemeral keys. Use
- * SessionState.aliceEkPub / SessionState.bobEkPub, which are stable for the
- * lifetime of the session.
- *
- * Display with formatSafetyNumber() as 12 groups of 5 decimal digits.
+ * The Safety Number's input keying material: SHA-256(lower_EK.pub || higher_EK.pub), where
+ * "lower/higher" is lexicographic order of the two *bootstrap* EK.pub values (the keys exchanged at
+ * pairing time, not the current-epoch ratchet keys). Computed once at pairing and kept in
+ * [SessionState.safetyNumberIkm]; the keys themselves are not kept.
  */
-fun safetyNumber(
+internal fun safetyNumberIkm(
     localEkPub: DhPublicKey,
     remoteEkPub: DhPublicKey,
-): ByteArray {
+): SafetyNumberIkm {
     val local = localEkPub.bytes
     val remote = remoteEkPub.bytes
     val input = if (local.compare(remote) <= 0) local + remote else remote + local
-    val ikm = sha256(input)
-    return hkdf(Label.SAFETY_NUMBER, ikm = ikm, salt = null, length = 60)
+    return SafetyNumberIkm(sha256(input))
 }
+
+/**
+ * Safety number for out-of-band verification: the full 60-byte
+ * HKDF-SHA-256(ikm=[safetyNumberIkm], info="Where-v1-SafetyNumber").
+ *
+ * Display with formatSafetyNumber() as 12 groups of 5 decimal digits.
+ */
+fun safetyNumber(ikm: SafetyNumberIkm): ByteArray = hkdf(Label.SAFETY_NUMBER, ikm = ikm.bytes, salt = null, length = 60)
+
+/** [safetyNumber] of two bootstrap public keys, in either order. */
+fun safetyNumber(
+    localEkPub: DhPublicKey,
+    remoteEkPub: DhPublicKey,
+): ByteArray = safetyNumber(safetyNumberIkm(localEkPub, remoteEkPub))
 
 /**
  * Format the 60-byte safety number as 12 groups of 5 decimal digits each.

@@ -371,7 +371,7 @@ class KeyExchangeTest {
         val aliceSession = KeyExchange.aliceProcessInit(msg, aliceEkPriv, qr.ekPub.toDhPublicKey())
 
         // Safety number before rotation
-        val snBefore = formatSafetyNumber(safetyNumber(aliceSession.aliceEkPub, aliceSession.bobEkPub))
+        val snBefore = formatSafetyNumber(safetyNumber(aliceSession.safetyNumberIkm))
 
         // Alice sends message 1
         val (alice1, message1) = Session.encryptMessage(aliceSession, MessagePlaintext.Location(0.0, 0.0, 0.0, 0L))
@@ -385,25 +385,48 @@ class KeyExchangeTest {
         // Alice receives message 2 (advances DH)
         val (alice2, _) = Session.decryptMessage(alice1, message2).delivered()
 
-        // aliceEkPub and bobEkPub must be unchanged after DH ratchet
-        assertEquals(aliceSession.aliceEkPub, alice2.aliceEkPub)
-        assertEquals(aliceSession.bobEkPub, alice2.bobEkPub)
+        // The Safety Number's input must be unchanged after DH ratchet
+        assertEquals(aliceSession.safetyNumberIkm, alice2.safetyNumberIkm)
 
-        val snAfter = formatSafetyNumber(safetyNumber(alice2.aliceEkPub, alice2.bobEkPub))
+        val snAfter = formatSafetyNumber(safetyNumber(alice2.safetyNumberIkm))
         assertEquals(snBefore, snAfter, "Safety number changed after DH ratchet")
     }
 
     @Test
-    fun `session aliceEkPub and bobEkPub are set correctly`() {
+    fun `session safetyNumberIkm is that of the bootstrap keys`() {
         val (qr, aliceEkPriv) = KeyExchange.aliceCreateQrPayload("Alice")
         val (msg, bobSession) = KeyExchange.bobProcessQr(qr, "Bob")
         val aliceSession = KeyExchange.aliceProcessInit(msg, aliceEkPriv, qr.ekPub.toDhPublicKey())
 
-        // Bootstrap keys must be the original EK_A.pub and EK_B.pub
-        assertEquals(qr.ekPub.toDhPublicKey(), aliceSession.aliceEkPub)
-        assertEquals(DhPublicKey(msg.ekPub), aliceSession.bobEkPub)
-        assertEquals(qr.ekPub.toDhPublicKey(), bobSession.aliceEkPub)
-        assertEquals(DhPublicKey(msg.ekPub), bobSession.bobEkPub)
+        // Derived from the original EK_A.pub and EK_B.pub, the same on both sides
+        val expected = safetyNumberIkm(qr.ekPub.toDhPublicKey(), DhPublicKey(msg.ekPub))
+        assertEquals(expected, aliceSession.safetyNumberIkm)
+        assertEquals(expected, bobSession.safetyNumberIkm)
+    }
+
+    @Test
+    fun `session state does not keep EK_A pub once both sides have ratcheted`() {
+        val (qr, aliceEkPriv) = KeyExchange.aliceCreateQrPayload("Alice")
+        val (msg, bob0) = KeyExchange.bobProcessQr(qr, "Bob")
+        val alice0 = KeyExchange.aliceProcessInit(msg, aliceEkPriv, qr.ekPub.toDhPublicKey())
+        val (alice1, m1) = Session.encryptMessage(alice0, MessagePlaintext.Keepalive())
+        val (bob1, _) = Session.decryptMessage(bob0, m1).delivered()
+        val (bob2, m2) = Session.encryptMessage(bob1, MessagePlaintext.Keepalive())
+        val (alice2, _) = Session.decryptMessage(alice1, m2).delivered()
+        val (_, m3) = Session.encryptMessage(alice2, MessagePlaintext.Keepalive())
+        val (bob3, _) = Session.decryptMessage(bob2, m3).delivered()
+
+        val ekA = qr.ekPub.toHex()
+        val ekB = msg.ekPub.toHex()
+        for (s in listOf(alice2, bob3)) {
+            val stored = E2eeStore.json.encodeToString(SessionState.serializer(), s)
+            for (key in listOf(ekA, ekB)) {
+                // Keys are stored as Base64; skipped-key ids carry a DH key in hex.
+                val b64 = E2eeStore.json.encodeToString(DhPublicKey.Serializer, DhPublicKey(key.hexToByteArray())).trim('"')
+                assertFalse(stored.contains(b64), "a stored session still holds a bootstrap key")
+                assertFalse(stored.contains(key), "a stored session still holds a bootstrap key")
+            }
+        }
     }
 
     @Test
@@ -441,8 +464,9 @@ class KeyExchangeTest {
         // Verify that Alice's session keys (rootKey) are different from Bob's session keys.
         assertNotEquals(aliceSession.rootKey, bobSession.rootKey)
 
-        // Verify that Alice's bobEkPub in her session state matches EK_M.pub, not EK_B.pub.
-        assertEquals(DhPublicKey(ekM.pub), aliceSession.bobEkPub)
+        // Verify that Alice's Safety Number is over EK_M.pub, not EK_B.pub, so it won't match Bob's.
+        assertEquals(safetyNumberIkm(qr.ekPub.toDhPublicKey(), DhPublicKey(ekM.pub)), aliceSession.safetyNumberIkm)
+        assertNotEquals(bobSession.safetyNumberIkm, aliceSession.safetyNumberIkm)
     }
 
     // ---------------------------------------------------------------------------

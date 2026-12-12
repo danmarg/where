@@ -1,5 +1,5 @@
 {
-    "vectors_version": 3,
+    "vectors_version": 4,
     "protocol_version": 1,
     "warning": "TEST VECTORS ONLY. Every private key, root, chain, header and message key and shared secret here is public, derived from the published seeds below. Never load this as, or mistake it for, a recording of a real session, and never use any of its keys or tokens for real traffic.",
     "spec": "docs/e2ee-location-sync.md",
@@ -49,8 +49,7 @@
             "state": {
                 "type": "paired",
                 "is_alice": false,
-                "alice_ek_pub": "b6e0e2cb83b82ddad5fcfb35e9bd87939de0e62b9aa5e718973fe9871a4acd79",
-                "bob_ek_pub": "19c98315ef0294b7d4179d419cae86956d293a37ac8658916c4553ee96ef4b32",
+                "safety_number_ikm": "a6f13bc16990c34ee1eac92191ca0c2edbe68094a942a14efb29bd1ead1c86ae",
                 "alice_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
                 "bob_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
                 "local_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
@@ -92,8 +91,7 @@
             "state": {
                 "type": "paired",
                 "is_alice": true,
-                "alice_ek_pub": "b6e0e2cb83b82ddad5fcfb35e9bd87939de0e62b9aa5e718973fe9871a4acd79",
-                "bob_ek_pub": "19c98315ef0294b7d4179d419cae86956d293a37ac8658916c4553ee96ef4b32",
+                "safety_number_ikm": "a6f13bc16990c34ee1eac92191ca0c2edbe68094a942a14efb29bd1ead1c86ae",
                 "alice_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
                 "bob_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
                 "local_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
@@ -136,8 +134,7 @@
             "state": {
                 "type": "paired",
                 "is_alice": true,
-                "alice_ek_pub": "b6e0e2cb83b82ddad5fcfb35e9bd87939de0e62b9aa5e718973fe9871a4acd79",
-                "bob_ek_pub": "19c98315ef0294b7d4179d419cae86956d293a37ac8658916c4553ee96ef4b32",
+                "safety_number_ikm": "a6f13bc16990c34ee1eac92191ca0c2edbe68094a942a14efb29bd1ead1c86ae",
                 "alice_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
                 "bob_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
                 "local_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
@@ -180,8 +177,7 @@
             "state": {
                 "type": "paired",
                 "is_alice": true,
-                "alice_ek_pub": "b6e0e2cb83b82ddad5fcfb35e9bd87939de0e62b9aa5e718973fe9871a4acd79",
-                "bob_ek_pub": "19c98315ef0294b7d4179d419cae86956d293a37ac8658916c4553ee96ef4b32",
+                "safety_number_ikm": "a6f13bc16990c34ee1eac92191ca0c2edbe68094a942a14efb29bd1ead1c86ae",
                 "alice_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
                 "bob_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
                 "local_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
@@ -236,8 +232,7 @@
             "state": {
                 "type": "paired",
                 "is_alice": false,
-                "alice_ek_pub": "b6e0e2cb83b82ddad5fcfb35e9bd87939de0e62b9aa5e718973fe9871a4acd79",
-                "bob_ek_pub": "19c98315ef0294b7d4179d419cae86956d293a37ac8658916c4553ee96ef4b32",
+                "safety_number_ikm": "a6f13bc16990c34ee1eac92191ca0c2edbe68094a942a14efb29bd1ead1c86ae",
                 "alice_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
                 "bob_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
                 "local_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
@@ -288,8 +283,7 @@
             "state": {
                 "type": "paired",
                 "is_alice": false,
-                "alice_ek_pub": "b6e0e2cb83b82ddad5fcfb35e9bd87939de0e62b9aa5e718973fe9871a4acd79",
-                "bob_ek_pub": "19c98315ef0294b7d4179d419cae86956d293a37ac8658916c4553ee96ef4b32",
+                "safety_number_ikm": "a6f13bc16990c34ee1eac92191ca0c2edbe68094a942a14efb29bd1ead1c86ae",
                 "alice_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
                 "bob_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
                 "local_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
@@ -332,8 +326,7 @@
             "state": {
                 "type": "paired",
                 "is_alice": false,
-                "alice_ek_pub": "b6e0e2cb83b82ddad5fcfb35e9bd87939de0e62b9aa5e718973fe9871a4acd79",
-                "bob_ek_pub": "19c98315ef0294b7d4179d419cae86956d293a37ac8658916c4553ee96ef4b32",
+                "safety_number_ikm": "a6f13bc16990c34ee1eac92191ca0c2edbe68094a942a14efb29bd1ead1c86ae",
                 "alice_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
                 "bob_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
                 "local_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
@@ -376,8 +369,7 @@
             "state": {
                 "type": "paired",
                 "is_alice": false,
-                "alice_ek_pub": "b6e0e2cb83b82ddad5fcfb35e9bd87939de0e62b9aa5e718973fe9871a4acd79",
-                "bob_ek_pub": "19c98315ef0294b7d4179d419cae86956d293a37ac8658916c4553ee96ef4b32",
+                "safety_number_ikm": "a6f13bc16990c34ee1eac92191ca0c2edbe68094a942a14efb29bd1ead1c86ae",
                 "alice_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
                 "bob_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
                 "local_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
@@ -436,8 +428,7 @@
             "state": {
                 "type": "paired",
                 "is_alice": true,
-                "alice_ek_pub": "b6e0e2cb83b82ddad5fcfb35e9bd87939de0e62b9aa5e718973fe9871a4acd79",
-                "bob_ek_pub": "19c98315ef0294b7d4179d419cae86956d293a37ac8658916c4553ee96ef4b32",
+                "safety_number_ikm": "a6f13bc16990c34ee1eac92191ca0c2edbe68094a942a14efb29bd1ead1c86ae",
                 "alice_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
                 "bob_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
                 "local_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
@@ -488,8 +479,7 @@
             "state": {
                 "type": "paired",
                 "is_alice": true,
-                "alice_ek_pub": "b6e0e2cb83b82ddad5fcfb35e9bd87939de0e62b9aa5e718973fe9871a4acd79",
-                "bob_ek_pub": "19c98315ef0294b7d4179d419cae86956d293a37ac8658916c4553ee96ef4b32",
+                "safety_number_ikm": "a6f13bc16990c34ee1eac92191ca0c2edbe68094a942a14efb29bd1ead1c86ae",
                 "alice_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
                 "bob_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
                 "local_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
@@ -532,8 +522,7 @@
             "state": {
                 "type": "paired",
                 "is_alice": true,
-                "alice_ek_pub": "b6e0e2cb83b82ddad5fcfb35e9bd87939de0e62b9aa5e718973fe9871a4acd79",
-                "bob_ek_pub": "19c98315ef0294b7d4179d419cae86956d293a37ac8658916c4553ee96ef4b32",
+                "safety_number_ikm": "a6f13bc16990c34ee1eac92191ca0c2edbe68094a942a14efb29bd1ead1c86ae",
                 "alice_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
                 "bob_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
                 "local_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
@@ -576,8 +565,7 @@
             "state": {
                 "type": "paired",
                 "is_alice": true,
-                "alice_ek_pub": "b6e0e2cb83b82ddad5fcfb35e9bd87939de0e62b9aa5e718973fe9871a4acd79",
-                "bob_ek_pub": "19c98315ef0294b7d4179d419cae86956d293a37ac8658916c4553ee96ef4b32",
+                "safety_number_ikm": "a6f13bc16990c34ee1eac92191ca0c2edbe68094a942a14efb29bd1ead1c86ae",
                 "alice_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
                 "bob_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
                 "local_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
@@ -636,8 +624,7 @@
             "state": {
                 "type": "paired",
                 "is_alice": false,
-                "alice_ek_pub": "b6e0e2cb83b82ddad5fcfb35e9bd87939de0e62b9aa5e718973fe9871a4acd79",
-                "bob_ek_pub": "19c98315ef0294b7d4179d419cae86956d293a37ac8658916c4553ee96ef4b32",
+                "safety_number_ikm": "a6f13bc16990c34ee1eac92191ca0c2edbe68094a942a14efb29bd1ead1c86ae",
                 "alice_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
                 "bob_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
                 "local_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
@@ -688,8 +675,7 @@
             "state": {
                 "type": "paired",
                 "is_alice": false,
-                "alice_ek_pub": "b6e0e2cb83b82ddad5fcfb35e9bd87939de0e62b9aa5e718973fe9871a4acd79",
-                "bob_ek_pub": "19c98315ef0294b7d4179d419cae86956d293a37ac8658916c4553ee96ef4b32",
+                "safety_number_ikm": "a6f13bc16990c34ee1eac92191ca0c2edbe68094a942a14efb29bd1ead1c86ae",
                 "alice_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
                 "bob_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
                 "local_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
@@ -732,8 +718,7 @@
             "state": {
                 "type": "paired",
                 "is_alice": false,
-                "alice_ek_pub": "b6e0e2cb83b82ddad5fcfb35e9bd87939de0e62b9aa5e718973fe9871a4acd79",
-                "bob_ek_pub": "19c98315ef0294b7d4179d419cae86956d293a37ac8658916c4553ee96ef4b32",
+                "safety_number_ikm": "a6f13bc16990c34ee1eac92191ca0c2edbe68094a942a14efb29bd1ead1c86ae",
                 "alice_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
                 "bob_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
                 "local_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
@@ -776,8 +761,7 @@
             "state": {
                 "type": "paired",
                 "is_alice": false,
-                "alice_ek_pub": "b6e0e2cb83b82ddad5fcfb35e9bd87939de0e62b9aa5e718973fe9871a4acd79",
-                "bob_ek_pub": "19c98315ef0294b7d4179d419cae86956d293a37ac8658916c4553ee96ef4b32",
+                "safety_number_ikm": "a6f13bc16990c34ee1eac92191ca0c2edbe68094a942a14efb29bd1ead1c86ae",
                 "alice_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
                 "bob_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
                 "local_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
@@ -820,8 +804,7 @@
             "state": {
                 "type": "paired",
                 "is_alice": false,
-                "alice_ek_pub": "b6e0e2cb83b82ddad5fcfb35e9bd87939de0e62b9aa5e718973fe9871a4acd79",
-                "bob_ek_pub": "19c98315ef0294b7d4179d419cae86956d293a37ac8658916c4553ee96ef4b32",
+                "safety_number_ikm": "a6f13bc16990c34ee1eac92191ca0c2edbe68094a942a14efb29bd1ead1c86ae",
                 "alice_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
                 "bob_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
                 "local_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
@@ -880,8 +863,7 @@
             "state": {
                 "type": "paired",
                 "is_alice": true,
-                "alice_ek_pub": "b6e0e2cb83b82ddad5fcfb35e9bd87939de0e62b9aa5e718973fe9871a4acd79",
-                "bob_ek_pub": "19c98315ef0294b7d4179d419cae86956d293a37ac8658916c4553ee96ef4b32",
+                "safety_number_ikm": "a6f13bc16990c34ee1eac92191ca0c2edbe68094a942a14efb29bd1ead1c86ae",
                 "alice_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
                 "bob_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
                 "local_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
@@ -932,8 +914,7 @@
             "state": {
                 "type": "paired",
                 "is_alice": true,
-                "alice_ek_pub": "b6e0e2cb83b82ddad5fcfb35e9bd87939de0e62b9aa5e718973fe9871a4acd79",
-                "bob_ek_pub": "19c98315ef0294b7d4179d419cae86956d293a37ac8658916c4553ee96ef4b32",
+                "safety_number_ikm": "a6f13bc16990c34ee1eac92191ca0c2edbe68094a942a14efb29bd1ead1c86ae",
                 "alice_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
                 "bob_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
                 "local_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
@@ -993,8 +974,7 @@
             "state": {
                 "type": "paired",
                 "is_alice": true,
-                "alice_ek_pub": "b6e0e2cb83b82ddad5fcfb35e9bd87939de0e62b9aa5e718973fe9871a4acd79",
-                "bob_ek_pub": "19c98315ef0294b7d4179d419cae86956d293a37ac8658916c4553ee96ef4b32",
+                "safety_number_ikm": "a6f13bc16990c34ee1eac92191ca0c2edbe68094a942a14efb29bd1ead1c86ae",
                 "alice_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
                 "bob_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
                 "local_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
@@ -1037,8 +1017,7 @@
             "state": {
                 "type": "paired",
                 "is_alice": true,
-                "alice_ek_pub": "b6e0e2cb83b82ddad5fcfb35e9bd87939de0e62b9aa5e718973fe9871a4acd79",
-                "bob_ek_pub": "19c98315ef0294b7d4179d419cae86956d293a37ac8658916c4553ee96ef4b32",
+                "safety_number_ikm": "a6f13bc16990c34ee1eac92191ca0c2edbe68094a942a14efb29bd1ead1c86ae",
                 "alice_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
                 "bob_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
                 "local_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
@@ -1081,8 +1060,7 @@
             "state": {
                 "type": "paired",
                 "is_alice": true,
-                "alice_ek_pub": "b6e0e2cb83b82ddad5fcfb35e9bd87939de0e62b9aa5e718973fe9871a4acd79",
-                "bob_ek_pub": "19c98315ef0294b7d4179d419cae86956d293a37ac8658916c4553ee96ef4b32",
+                "safety_number_ikm": "a6f13bc16990c34ee1eac92191ca0c2edbe68094a942a14efb29bd1ead1c86ae",
                 "alice_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
                 "bob_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
                 "local_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
@@ -1125,8 +1103,7 @@
             "state": {
                 "type": "paired",
                 "is_alice": true,
-                "alice_ek_pub": "b6e0e2cb83b82ddad5fcfb35e9bd87939de0e62b9aa5e718973fe9871a4acd79",
-                "bob_ek_pub": "19c98315ef0294b7d4179d419cae86956d293a37ac8658916c4553ee96ef4b32",
+                "safety_number_ikm": "a6f13bc16990c34ee1eac92191ca0c2edbe68094a942a14efb29bd1ead1c86ae",
                 "alice_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
                 "bob_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
                 "local_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
@@ -1169,8 +1146,7 @@
             "state": {
                 "type": "paired",
                 "is_alice": true,
-                "alice_ek_pub": "b6e0e2cb83b82ddad5fcfb35e9bd87939de0e62b9aa5e718973fe9871a4acd79",
-                "bob_ek_pub": "19c98315ef0294b7d4179d419cae86956d293a37ac8658916c4553ee96ef4b32",
+                "safety_number_ikm": "a6f13bc16990c34ee1eac92191ca0c2edbe68094a942a14efb29bd1ead1c86ae",
                 "alice_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
                 "bob_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
                 "local_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
@@ -1229,8 +1205,7 @@
             "state": {
                 "type": "paired",
                 "is_alice": false,
-                "alice_ek_pub": "b6e0e2cb83b82ddad5fcfb35e9bd87939de0e62b9aa5e718973fe9871a4acd79",
-                "bob_ek_pub": "19c98315ef0294b7d4179d419cae86956d293a37ac8658916c4553ee96ef4b32",
+                "safety_number_ikm": "a6f13bc16990c34ee1eac92191ca0c2edbe68094a942a14efb29bd1ead1c86ae",
                 "alice_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
                 "bob_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
                 "local_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
@@ -1287,8 +1262,7 @@
             "state": {
                 "type": "paired",
                 "is_alice": false,
-                "alice_ek_pub": "b6e0e2cb83b82ddad5fcfb35e9bd87939de0e62b9aa5e718973fe9871a4acd79",
-                "bob_ek_pub": "19c98315ef0294b7d4179d419cae86956d293a37ac8658916c4553ee96ef4b32",
+                "safety_number_ikm": "a6f13bc16990c34ee1eac92191ca0c2edbe68094a942a14efb29bd1ead1c86ae",
                 "alice_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
                 "bob_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
                 "local_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
@@ -1337,8 +1311,7 @@
             "state": {
                 "type": "paired",
                 "is_alice": false,
-                "alice_ek_pub": "b6e0e2cb83b82ddad5fcfb35e9bd87939de0e62b9aa5e718973fe9871a4acd79",
-                "bob_ek_pub": "19c98315ef0294b7d4179d419cae86956d293a37ac8658916c4553ee96ef4b32",
+                "safety_number_ikm": "a6f13bc16990c34ee1eac92191ca0c2edbe68094a942a14efb29bd1ead1c86ae",
                 "alice_fp": "cc9c007b997b687ccc7ebaa570989b216a6f52e663d3e7c7c19205b2ef7a43f9",
                 "bob_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",
                 "local_fp": "7c190c2fecb75de96f95f61dc11be16d7c18956119b14e167ec9ad2dff377bb0",

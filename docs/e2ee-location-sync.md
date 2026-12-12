@@ -3,7 +3,7 @@
 **Status:** Implemented
 **Authors:** Daniel Margolis
 **Date:** 2026-05-24
-**Protocol version:** 1. Normative examples: the golden transcript, vectors version 3 ([§11.1](#111-test-vectors-normative-examples)).
+**Protocol version:** 1. Normative examples: the golden transcript, vectors version 4 ([§11.1](#111-test-vectors-normative-examples)).
 
 ---
 
@@ -134,7 +134,7 @@ This protocol uses **no long-term identity keys**. There is no `IK`, no `SigIK`,
 
 This design decision is dependent upon the device management policy (§3.3): when a device is lost or the app is reinstalled, all contacts must be manually re-added. Dropping long-term keys eliminates the exposure of a stable device identifier to the server (§4.4), risking social graph leakage, and considerably simplifies the protocol.
 
-Each friendship session is identified by the pair `(EK_A.pub, EK_B.pub)` — the initial bootstrap ephemeral public keys from Alice and Bob respectively. These keys are used to derive the Safety Number (§3.4) and session fingerprints (§8.3). The session's root key `SK` is derived from a single X25519 operation over these keys. Alice's private key `EK_A.priv` is deleted immediately after derivation. Bob's private key `EK_B.priv` is **not** deleted at this point — it is copied into `localDhPriv` and persists until Bob completes his first DH ratchet step (see §4.4 and §5.5).
+Each friendship session is identified by the pair `(EK_A.pub, EK_B.pub)` — the initial bootstrap ephemeral public keys from Alice and Bob respectively. These keys are used to derive the Safety Number (§3.4) and session fingerprints (§8.3); once paired, the session keeps only those derived values, not the keys (§5.5). The session's root key `SK` is derived from a single X25519 operation over these keys. Alice's private key `EK_A.priv` is deleted immediately after derivation. Bob's private key `EK_B.priv` is **not** deleted at this point — it is copied into `localDhPriv` and persists until Bob completes his first DH ratchet step (see §4.4 and §5.5).
 
 ### 3.2 Naming and Local Aliases
 
@@ -163,6 +163,7 @@ This protocol uses **Trust-on-First-Use (TOFU)** with local session pinning.
 - **Calculation:** `HKDF-SHA-256(ikm=SHA-256(lower_EK.pub || higher_EK.pub), salt=null, info="Where-v1-SafetyNumber", length=60)`.
 - **Rendering (`formatSafetyNumber`):** Split the 60 bytes into 12 consecutive 5-byte chunks. Interpret each chunk as a 40-bit big-endian unsigned integer, take the value modulo 100,000, and zero-pad to 5 decimal digits. Display as 3 lines of 4 space-separated groups (e.g. `"12345 67890 11111 22222"`). This encoding gives each group ~17 bits of entropy (log₂(100,000) ≈ 16.6 bits), for a total of ~199 bits across 12 groups.
 - This is **session-scoped**: the Safety Number is unique to the specific pairing event, not to a device. Every re-pairing after a device reset produces a new Safety Number.
+- **Storage:** Each side computes `SHA-256(lower_EK.pub || higher_EK.pub)` once at pairing and keeps it as `safety_number_ikm` (§8.2), recomputing the number from it whenever it is shown. The two public keys are not kept (§5.5).
 
 **What safety-number verification covers:** The safety number is derived solely from the two bootstrap public keys `EK_A.pub` and `EK_B.pub`. It authenticates the key material only — it does NOT cover the `suggested_name` pre-fill or the `fingerprint` convenience field in the invite payload. An attacker who tampers the invite's suggested name while leaving `ek_pub` intact will pass safety-number verification; the name is merely a user-confirmed pre-fill (§3.2) with no cryptographic standing.
 
@@ -480,6 +481,9 @@ To maximize forward secrecy, implementations should adhere to the following hygi
     - **Android 9+:** Use `setIsStrongBoxBacked(true)` if available. If hardware is unavailable, fall back to TEE-backed Keystore with `setUserAuthenticationRequired(true)` and ensure the manifest has `allowBackup=false`.
     - **JVM Memory Hygiene:** On the JVM, `Arrays.fill()` is inherently limited by garbage collector behavior, which may relocate byte arrays and leave stale copies in memory. For improved hygiene, consider using off-heap storage (`DirectByteBuffer`), Conscrypt's `SecretKey` wrappers, or native bindings to libsodium (which handles zeroization natively).
     - **Sequence Safety:** If the message number `send_msg_num` reaches its 64-bit maximum (`Long.MAX_VALUE`), the session is considered "bricked" (`SessionBrickedException`) and no further messages can be sent. This prevents nonce reuse. A full out-of-band session reset is required.
+    - **Bootstrap public keys are not kept.** `EK_A.pub` reaches the server in no form (§4.2), so it is the one input to `SK` that recorded traffic lacks. If session state kept it, an attacker who later recovered that state and could break X25519 (for example with a quantum computer) could take `EK_B.priv` from the recorded `KeyExchangeInit`, recompute `SK`, and follow every DH ratchet step from there, reading the whole recorded session, including the epochs before the one the stolen state is in. Session state therefore keeps only SHA-256 digests of the keys: the fingerprints and `safety_number_ikm` (§3.4, §8.2). These protect `EK_A.pub` because SHA-256 is preimage-resistant (one-way), not because the digests are otherwise secret: an attacker can still check a guessed key against them, but `EK_A.pub` is a fresh random X25519 key, so guessing it is no easier than finding a preimage. The limits of this measure:
+        - **It protects only past epochs.** It removes one way of reconstructing `SK`; it does nothing against an attacker who already holds the current `root_key`, `local_dh_priv` or other sufficient ratchet state. Recovered session state still exposes the current DH epoch and what follows until the session heals, as described in the next bullet and §5.6. Recovering a backup of session state stays a compromise; this measure only keeps it from also exposing the epochs before it.
+        - **It does not apply during the bootstrap window.** Alice's eager ratchet step (§4.4) replaces `EK_A.pub` in her own state at once (her `remote_dh_pub` is `EK_B.pub`, which recorded traffic already holds). Bob's `remote_dh_pub` is `EK_A.pub` until his first DH ratchet step, which also replaces his `local_dh_priv` (still `EK_B.priv`). So `EK_A.pub` stays on disk only within the bootstrap window described above, when Bob's state yields `SK` directly with no X25519 break needed. The protection starts when that window closes.
     - If a device backup is nonetheless recovered by an attacker, the forward secrecy guarantee is reduced to the current DH epoch. Per-message forward secrecy is maintained against a server-side observer who does not have access to the device's persistent store.
 
 **Keychain backup and state-rollback risk:** Platform keychains may be backed up (iCloud Keychain on iOS, Google Play Backup on Android). If a backup is restored to a different device or is compromised, the attacker gains access to the stored root key and can re-derive future message keys from the backed-up epoch forward — until the next DH ratchet step heals the session.
@@ -684,12 +688,13 @@ SessionState {
   highest_peer_dh_pub_seen: [32]byte  // highest peer DH pub key successfully processed
   local_dh_pub:       [32]byte        // current local ratchet public key
   remote_dh_pub:      [32]byte        // last received remote ratchet public key
-  alice_ek_pub:       [32]byte        // bootstrap public key EK_A.pub (stable)
-  bob_ek_pub:         [32]byte        // bootstrap public key EK_B.pub (stable)
+  safety_number_ikm:  [32]byte        // SHA-256(lower_EK.pub || higher_EK.pub), §3.4 (stable)
   alice_fp:           [32]byte        // SHA-256(EK_A.pub) (stable)
   bob_fp:             [32]byte        // SHA-256(EK_B.pub) (stable)
 }
 ```
+
+The bootstrap public keys `EK_A.pub` and `EK_B.pub` are not kept: the session stores only what is derived from them, the fingerprints and the Safety Number's input `safety_number_ikm` (§3.4, §5.5). Bootstrap keys can still appear as ordinary ratchet state that a later step replaces: Alice's `remote_dh_pub` is `EK_B.pub` until she receives Bob's first new ratchet key, and Bob's `local_dh_pub` / `remote_dh_pub` are `EK_B.pub` / `EK_A.pub` until his first DH ratchet step (§5.5 explains why that leaves the protection intact outside the bootstrap window). Sessions stored by earlier versions held `alice_ek_pub` and `bob_ek_pub`; a client converts them to `safety_number_ikm` when it loads them and writes the session back without the keys. A stored session is accepted in exactly two forms: `safety_number_ikm` with neither legacy field, or both legacy fields without `safety_number_ikm`. Any other combination is contradictory, so it is rejected as malformed, not repaired.
 
 **Note on Alice's Initial State:** Due to the eager ratchet step performed in `aliceProcessInit` (§4.4), Alice's initial session state will already have `isSendTokenPending = true` and `local_dh_pub` set to $A_1$. Bob's initial state remains in Epoch 0 until he receives Alice's first message.
 
