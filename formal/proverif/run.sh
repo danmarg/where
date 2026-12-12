@@ -53,4 +53,8 @@ done
 # invite and breaking X25519 learns his SK; Safety Numbers still differ.
 check "no commitment check (control)" scenario_sanity_no_commit_check.pv false true false true true
 
+# EK_A.pub leaks alone (as from session state), both primitives broken: the
+# random discovery_secret keeps the rendezvous and SK secret.
+check "EK_A.pub leaked alone, both broken" scenario_ek_leak.pv true true true false
+
 exit $fail

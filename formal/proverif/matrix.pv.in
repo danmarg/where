@@ -32,4 +32,4 @@ query x: bitstring; event(InviteDS(x)) && attacker(x) ==> false.
 query a: G, b: G, h: bitstring, h2: bitstring, k: key, k2: key;
   event(AliceAccept(a, b, h, k)) && event(BobInit(a, b, h2, k2)) ==> h = h2.
 
-process Main(@LEAK@, @TAMPER@, @X@, @M@, true)
+process Main(@LEAK@, @TAMPER@, @X@, @M@, true, false)
