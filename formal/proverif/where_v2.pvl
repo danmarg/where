@@ -6,12 +6,14 @@
    pick the attacker's powers and state the queries. Run with ./run.sh.
 
    Modelled:
-     - Alice's invite (EK_A.pub, discovery_secret) over a private out-of-band
-       channel, optionally leaked to the attacker (a shared URL, a photo), or
+     - Alice's invite (EK_A.pub, a random discovery_secret, kem_commit) over a
+       private out-of-band channel, optionally leaked to the attacker (a shared URL, a photo), or
        optionally replaced in transit (Bob then reads it from the public
        channel, so the attacker can supply any invite it can build).
      - The KemKeyOffer over the public channel, and Bob's check of kem_ek
-       against the commitment discovery_secret = H(InviteCommit, EK_A.pub, kem_ek).
+       against the commitment kem_commit = H(KemCommit, kem_ek).
+     - Optionally, a later leak of EK_A.pub alone (session state keeps it,
+       spec §8.2), to check that it gives nothing about the rendezvous.
      - Bob's encapsulation, the handshake hash, the hybrid SK, the key
        confirmation, the Safety Number, and one message each side sends
        under a key derived from SK.
@@ -93,17 +95,19 @@ event AliceSN(bitstring, key).
 event InviteDS(bitstring).                (* discovery_secret, to ask whether the attacker learns it *)
 event InviteKey(G).                       (* EK_A.pub, likewise *)
 
-let Alice(leakInvite: bool) =
+let Alice(leakInvite: bool, leakEK: bool) =
   new a: exponent;
   new ks: kemsk;
   let ekA = exp(g, a) in
   let kemek = kempk_of(ks) in
-  let ds = H((L_commit, ekA, kemek)) in                   (* §4.5.2 step 2 *)
+  new ds: bitstring;                                      (* random, as in version 1 *)
+  let kc = H((L_commit, kemek)) in                        (* §4.5.2 step 2 *)
   event InviteKey(ekA);
   event InviteDS(ds);
   (
-    out(cq, (ekA, ds))                                    (* the invite *)
-  | (if leakInvite then out(c, (ekA, ds)))
+    out(cq, (ekA, ds, kc))                                (* the invite *)
+  | (if leakInvite then out(c, (ekA, ds, kc)))
+  | (if leakEK then out(c, ekA))                          (* EK_A.pub alone, e.g. from session state *)
     (* Everything derived from the invite that the server sees (§4.2, §4.5.2):
        the discovery token and the offer token, both HKDF outputs of ds. *)
   | out(c, kdf(ds, L_tok_disc))
@@ -114,7 +118,7 @@ let Alice(leakInvite: bool) =
     in(c, (ekB: G, ct: bitstring, conf: bitstring));      (* KeyExchangeInit *)
     let ss = decaps(ks, ct) in
     let dh = exp(ekB, a) in
-    let hh = H((L_hs, ekA, ds, kemek, ekB, ct)) in        (* §4.5.3 step 5 *)
+    let hh = H((L_hs, ekA, ds, kc, kemek, ekB, ct)) in    (* §4.5.3 step 5 *)
     let sk = kdf((ss, dh), (L_sk, hh)) in                 (* §4.5.3 step 6 *)
     if conf = mac(kconf(sk), (L_confirm, hh)) then        (* §4.5.3 step 7 *)
     let sn = H((L_sn, ekA, ekB, hh)) in                   (* §4.5.3 step 8 *)
@@ -128,16 +132,16 @@ let Alice(leakInvite: bool) =
 (* inviteCh is the private out-of-band channel, or the public one when the
    attacker can also change the invite in transit. *)
 let Bob(inviteCh: channel, checkCommit: bool) =
-  in(inviteCh, (ekA: G, ds: bitstring));                  (* scan *)
+  in(inviteCh, (ekA: G, ds: bitstring, kc: bitstring));   (* scan *)
   in(c, kemek: kempk);                                    (* fetched offer *)
-  if (not(checkCommit)) || ds = H((L_commit, ekA, kemek)) then   (* §4.5.3 step 2 *)
+  if (not(checkCommit)) || kc = H((L_commit, kemek)) then (* §4.5.3 step 2 *)
   new b: exponent;
   new r: coins;
   let ekB = exp(g, b) in
   let ct = kemct(kemek, r) in
   let ss = kemss(kemek, r) in
   let dh = exp(ekA, b) in
-  let hh = H((L_hs, ekA, ds, kemek, ekB, ct)) in
+  let hh = H((L_hs, ekA, ds, kc, kemek, ekB, ct)) in
   let sk = kdf((ss, dh), (L_sk, hh)) in
   let sn = H((L_sn, ekA, ekB, hh)) in
   event BobInit(ekA, ekB, hh, sk);
@@ -150,9 +154,10 @@ let Bob(inviteCh: channel, checkCommit: bool) =
    tamperInvite: it can also replace the invite before Bob scans it, so Bob
    reads it from the public channel (this implies leakInvite).
    checkCommit is true in every real scenario; false only in the negative
-   control that shows the commitment check is what stops the MITM. *)
-let Main(leakInvite: bool, tamperInvite: bool, breakDH: bool, breakKEM: bool, checkCommit: bool) =
-    (! Alice(leakInvite || tamperInvite))
+   control that shows the commitment check is what stops the MITM.
+   leakEK: the attacker learns EK_A.pub but not the rest of the invite. *)
+let Main(leakInvite: bool, tamperInvite: bool, breakDH: bool, breakKEM: bool, checkCommit: bool, leakEK: bool) =
+    (! Alice(leakInvite || tamperInvite, leakEK))
   | (if tamperInvite then (! Bob(c, checkCommit)) else (! Bob(cq, checkCommit)))
   | (if breakDH then DHBreaker)
   | (if breakKEM then KEMBreaker).

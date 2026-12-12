@@ -2,13 +2,14 @@
 
 A symbolic model of the proposed hybrid X25519 + ML-KEM-768 bootstrap ([spec §4.5](../../docs/e2ee-location-sync.md#45-hybrid-post-quantum-bootstrap-protocol-version-2--proposed)). It checks the claims of [§4.5.8](../../docs/e2ee-location-sync.md#458-security-claims-assumptions-and-invariants).
 
-**Status:** `run.sh` passes with ProVerif 2.05: 12 matrix cells and one negative control, every query at its expected result. `run.sh` also fails if ProVerif exits non-zero.
+**Status:** `run.sh` passes with ProVerif 2.05: 12 matrix cells, one negative control and one scenario for a leak of `EK_A.pub` alone, every query at its expected result. `run.sh` also fails if ProVerif exits non-zero.
 
 ## Files
 
 - `where_v2.pvl`: the protocol (Alice, Bob, and the oracles that break X25519 or ML-KEM). Its header lists what is modelled and what is abstracted.
 - `matrix.pv.in`: one cell of the threat matrix, with placeholders for the attacker's powers. `run.sh` fills them in.
 - `scenario_sanity_no_commit_check.pv`: the negative control.
+- `scenario_ek_leak.pv`: `EK_A.pub` leaks on its own, after pairing, with both primitives broken.
 - `run.sh`: runs every cell and the control, compares each query's result with its expected value, and exits non-zero on any difference (including "cannot be proved").
 
 ## The matrix
@@ -43,6 +44,10 @@ The model puts the discovery and offer tokens, the fingerprint of `EK_A.pub` (a 
 
 `scenario_sanity_no_commit_check` (with `reach`, `agree`, and an attacker-knowledge query, so its `true` results aren't vacuous): Bob skips the check of `kem_ek` against the invite's commitment. An attacker holding the invite and breaking X25519 then learns Bob's SK (`secretB` leaks), but the Safety Numbers differ, so the attack is detectable (the `ssec` query still holds).
 
+## A leak of `EK_A.pub` alone
+
+`scenario_ek_leak`: the invite stays secret, but the attacker later learns `EK_A.pub` (session state keeps it, spec §8.2), and both primitives are broken. `discovery_secret` stays secret (`inviteDS`), so the rendezvous mailboxes stay unlinkable to that key, and so do both secrets (`secretB`, `secretA`), because `SK` takes `handshake_hash`, which takes `discovery_secret`. A pairing with matching Safety Numbers is still reachable, so the results are not vacuous. With the earlier design, where `discovery_secret` was a hash of `EK_A.pub` and `kem_ek`, all three fail.
+
 ## Limits
 
 A symbolic model does not see entropy, guessing, hash truncation, or what the code logs. Those are assumptions (§4.5.8). It also omits the ratchet, mailboxes, `expires_at`, and Alice's trying each init in turn; see the header of `where_v2.pvl`.
@@ -57,4 +62,4 @@ ProVerif 2.05 or later must be on `PATH`: `opam install proverif`, or `nix build
 
 ## Mutation coverage
 
-The harness catches removing the transcript from the Safety Number, `kem_ct` from the transcript, the commitment (either input) or its check, the confirmation check, or either secret from `SK`. It does **not** catch dropping `handshake_hash` from `SK` or from the key confirmation, or `EK_A`, `EK_B`, `kem_ek` or `discovery_secret` from the transcript, because the Safety Number carries the transcript and the queries only reach it there. Spec §4.5.3 step 5's claim that `SK` and the key confirmation also take the hash is a design choice that this model does not test, as is the binding of `expires_at` (not modelled).
+The harness catches removing the transcript from the Safety Number, `kem_ct` or `discovery_secret` from the transcript, `handshake_hash` from `SK` (these two through `scenario_ek_leak`), `kem_ek` from the commitment, the commitment check, the confirmation check, or either secret from `SK`, and deriving `discovery_secret` from `EK_A.pub` again. It does **not** catch dropping `handshake_hash` from the key confirmation, or `EK_A`, `EK_B`, `kem_ek` or `kem_commit` from the transcript, because the Safety Number carries the transcript and the queries only reach it there (`kem_commit` is also implied by `kem_ek`). Spec §4.5.3 step 5's claim that the key confirmation also takes the hash is a design choice that this model does not test, as is the binding of `expires_at` (not modelled).

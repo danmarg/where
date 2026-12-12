@@ -26,4 +26,4 @@ query sn: bitstring, k1: key, k2: key;
 query sn: bitstring, k1: key, k2: key;
   event(AliceSN(sn, k1)) && event(BobSN(sn, k2)) && attacker(k2) ==> false.
 
-process Main(true, false, true, false, false)
+process Main(true, false, true, false, false, false)

@@ -186,7 +186,7 @@ Alice's private key `EK_A.priv` is deleted immediately after `SK` is computed an
 
 **Setup:**
 
-Alice opens "Add Friend" and generates a fresh ephemeral key pair `EK_A` and a fresh random 32-byte `discovery_secret` (in protocol version 2, a commitment instead, §4.5.2). She displays a QR code encoding:
+Alice opens "Add Friend" and generates a fresh ephemeral key pair `EK_A` and a fresh random 32-byte `discovery_secret` (a version 2 invite also carries a commitment to Alice's ML-KEM key, §4.5.2). She displays a QR code encoding:
 ```
 {
   "protocol_version":  1,
@@ -220,7 +220,7 @@ discovery_token_A = HKDF-SHA-256(IKM  = Alice.discovery_secret,   // 32-byte ran
                                  info = "Where-v1-Discovery")[0:16]
 ```
 
-Using a random secret (rather than `EK_A.pub`) as HKDF IKM ensures that only someone who received the QR out-of-band can compute `discovery_token_A`. A network observer who later sees `EK_B.pub` in Bob's `KeyExchangeInit` message cannot retroactively map it to the discovery-phase mailbox. In protocol version 2, `discovery_secret` is instead a hash of `EK_A.pub` and Alice's ML-KEM key (§4.5.2), and the server sees that key in her offer. So there, `EK_A.pub` alone gives the discovery mailbox. That is safe only because of an invariant that both versions already rely on: `EK_A.pub` never leaves the invite. Clients MUST NOT log it, send it to the server, or show it raw (§4.5.8, I1).
+Using a random secret (rather than `EK_A.pub`) as HKDF IKM ensures that only someone who received the QR out-of-band can compute `discovery_token_A`. A network observer who later sees `EK_B.pub` in Bob's `KeyExchangeInit` message cannot retroactively map it to the discovery-phase mailbox. This holds in protocol version 2 too: there `discovery_secret` stays random, and a separate field commits to Alice's ML-KEM key (§4.5.2). In particular, `EK_A.pub`, which session state keeps (§8.2), does not give the discovery mailbox. Both values still MUST NOT be logged, sent to the server or shown raw (§4.5.8, I1).
 
 - Alice begins polling `GET /inbox/{hex(discovery_token_A)}` immediately.
 - Bob derives the same `discovery_token_A` from the scanned `discovery_secret` and POSTs his `KeyExchangeInit` there.
@@ -371,17 +371,19 @@ Version 2 makes the bootstrap secret `SK` a hybrid of X25519 and ML-KEM-768 (FIP
 
 Version 1 already resists such an adversary while the invite stays secret, because `EK_A.pub` never passes through the server (§4.2). Version 2 removes that dependence on the invite's secrecy. That matters most for invites shared as URLs (§4.3), which pass through messengers and, when deep linking fails, a web server.
 
-The invite itself does not grow. An ML-KEM-768 encapsulation key is 1,184 bytes, which would make the QR code dense and hard to scan. So Alice instead posts it to a mailbox derived from the invite. The invite's 32-byte `discovery_secret`, random in version 1, becomes a hash commitment to the key. Bob fetches the key, checks it against the commitment, encapsulates to it, and sends the ciphertext in his `KeyExchangeInit`. Both sides then derive `SK` from both shared secrets. After that, version 2 runs exactly as version 1. The ratchet, session frames and all their rules are unchanged.
+The invite grows only by a 32-byte commitment. An ML-KEM-768 encapsulation key is 1,184 bytes, which would make the QR code dense and hard to scan. So Alice instead posts it to a mailbox derived from the invite, and the invite carries `kem_commit`, a hash of the key. Bob fetches the key, checks it against the commitment, encapsulates to it, and sends the ciphertext in his `KeyExchangeInit`. Both sides then derive `SK` from both shared secrets. After that, version 2 runs exactly as version 1. The ratchet, session frames and all their rules are unchanged.
 
 #### 4.5.2 Alice: Creating a Version 2 Invite
 
 1. Alice generates `EK_A` as in §4.2, and an ML-KEM-768 key pair from a fresh 64-byte seed `(d, z)` (FIPS 203 `ML-KEM.KeyGen_internal`): `(kem_ek, kem_dk)`, where `kem_ek` is 1,184 bytes.
-2. **The invite commits to `kem_ek`.** In place of a random `discovery_secret` (§4.2):
+2. **The invite commits to `kem_ek`.** `discovery_secret` stays 32 random bytes, as in version 1 (§4.2), and the discovery token is derived from it unchanged. The invite carries one more field:
    ```
-   discovery_secret = SHA-256("Where-v2-InviteCommit" || EK_A.pub || kem_ek)
+   kem_commit = SHA-256("Where-v2-KemCommit" || kem_ek)
    ```
-   It is still 32 bytes, and still unpredictable to anyone who has not seen the invite: it depends on `EK_A.pub`, which only the invite carries. (`kem_ek` is public, so `EK_A.pub` is the only secret in it.) The discovery token (§4.2) is derived from it unchanged.
-3. The invite payload (§4.2) is unchanged apart from `"protocol_version": 2`. A version 2 invite MUST carry `expires_at`, at most 6 days after its creation. That keeps it, with the scanner's 300 s grace, well inside the server's 7-day retention of the key offer (§10.2). The default of 48 hours (§4.2) satisfies this.
+   `kem_commit` is not secret: anyone who reads the offer can compute it. It only binds the invite to one key, so that Bob can tell Alice's offer from a substitute (§4.5.3 step 2).
+
+   **Why a separate field.** The commitment would fit in `discovery_secret` itself, as `SHA-256(label || EK_A.pub || kem_ek)`, and keep the invite at its version 1 size. But `kem_ek` is public, so `EK_A.pub` alone would then give `discovery_secret`, both mailbox tokens and the offer's `msgId`. And `EK_A.pub` does not go away with the invite: both devices keep it in session state for the life of the session (`alice_ek_pub`, §8.2), where a backup, a diagnostic bundle or a later compromise of either device can expose it. With a random `discovery_secret`, such a leak reveals nothing about the rendezvous. Because `SK` binds `discovery_secret` through `handshake_hash` (§4.5.3 steps 5 and 6), it does not reveal `SK` either, even with both primitives broken (§4.5.8, I1). The cost is 32 bytes in the invite, about 80 characters of the base64url pairing link (§4.3).
+3. The invite payload (§4.2) gains `"kem_commit": base64(kem_commit)` and has `"protocol_version": 2`; nothing else changes. A version 2 invite MUST carry `expires_at`, at most 6 days after its creation. That keeps it, with the scanner's 300 s grace, well inside the server's 7-day retention of the key offer (§10.2). The default of 48 hours (§4.2) satisfies this.
 4. Alice derives the offer mailbox from `discovery_secret`:
    ```
    kem_offer_token = HKDF-SHA-256(ikm = discovery_secret, salt = 0x00*32, info = "Where-v2-KemOfferToken", length = 16)
@@ -397,13 +399,14 @@ The offer is never acked by a reader, because `GET` is non-destructive (§7.1). 
 
 1. Before fetching anything, Bob checks the invite as in §4.2, and also checks that:
    - it has `expires_at` (a version 2 invite without one is rejected);
+   - it has a 32-byte `kem_commit` (a version 2 invite without one is rejected);
    - `expires_at` is at most 6 days and 300 s ahead of his clock (a later one is rejected as malformed);
    - it has not already been consumed;
    - it is not his own invite.
 2. **Fetching the offer.** The fetch happens outside the protocol's pure step function (§11.1). The client derives `kem_offer_token` (§4.5.2 step 4) and fetches `GET /inbox/{hex(kem_offer_token)}`. It accepts the first payload that satisfies all of these:
    - it is a `KemKeyOffer`;
    - its `kem_ek` is exactly 1,184 bytes and passes the FIPS 203 encapsulation-key input check (FIPS 203 §7.2);
-   - `SHA-256("Where-v2-InviteCommit" || EK_A.pub || kem_ek)` equals the invite's `discovery_secret`, compared in constant time.
+   - `SHA-256("Where-v2-KemCommit" || kem_ek)` equals the invite's `kem_commit`.
 
    It ignores every other payload. The verified `kem_ek` is then an input to the scan step, alongside the invite.
 3. **If no offer is there yet** (Alice's upload has not landed), the client retries with backoff, starting at the pairing cadence. It retries while the user is still in the pairing flow (the fetch MAY run while the user names the friend, with the verified key held only in memory), and for at most a few minutes. Then it tells the user to try again later. A waiting scan is not persisted: Bob stores nothing, `discovery_secret` included, until the scan step runs. This is a change from version 1, where a scan works offline and queues the `KeyExchangeInit`. In version 2, Bob must be online when he scans, and Alice's offer must have reached the server.
@@ -415,13 +418,14 @@ The offer is never acked by a reader, because `GET` is non-destructive (§7.1). 
        || u8(protocol_version)          // 2
        || u64_be(expires_at)
        || EK_A.pub                      // 32 bytes
-       || discovery_secret              // 32 bytes (the commitment, §4.5.2 step 2)
+       || discovery_secret              // 32 bytes (random, §4.2)
+       || kem_commit                    // 32 bytes (§4.5.2 step 2)
        || kem_ek                        // 1,184 bytes
        || EK_B.pub                      // 32 bytes
        || kem_ct                        // 1,088 bytes
    )
    ```
-   Every field has a fixed length, so the concatenation is unambiguous. This plays the role of Noise's handshake hash `h`: it is the one place where the handshake is bound, and `SK`, the key confirmation and the Safety Number all take it as their only transcript input. **Any field added to the version 2 handshake MUST be appended to this list.**
+   Every field has a fixed length, so the concatenation is unambiguous. `discovery_secret` is there so that `SK` depends on it: with both primitives broken, `SK` then needs the whole invite, not `EK_A.pub` alone (§4.5.8, I1). `kem_commit` adds nothing once Bob has checked `kem_ek` against it, but it is a field of the invite and follows the rule below. This plays the role of Noise's handshake hash `h`: it is the one place where the handshake is bound, and `SK`, the key confirmation and the Safety Number all take it as their only transcript input. **Any field added to the version 2 handshake MUST be appended to this list.**
 
    Two fields are deliberately left out:
    - **Alice's `suggested_name`.** It has no cryptographic standing (§3.4), and Alice may change it while the invite is displayed, keeping the same keys (`updateInviteName`). Binding it would make a scan of the previous QR fail.
@@ -468,7 +472,7 @@ An adversary who breaks X25519 but not ML-KEM-768 can compute the X25519 output,
 The combiner has the shape of TLS's X25519MLKEM768 (RFC 10024): a concatenation of two fixed-length secrets as HKDF input keying material, with the ML-KEM secret first, and a label used only here. It is secure under the standard assumption that HKDF-Extract is a randomness extractor (or in the random-oracle model) if either input is unknown. As in X-Wing, which binds the X25519 public key and ciphertext, `info` binds both X25519 public keys, and it also binds the KEM transcript, through `handshake_hash` (§4.5.3 step 5). That is not needed for confidentiality (ML-KEM's shared secret already depends on the encapsulation key), but it ties `SK` to exactly this exchange at no cost.
 
 **Why not a packaged hybrid KEM such as X-Wing.** It would work (Bob can supply the X25519 ephemeral secret as part of the derandomized encapsulation seed), but this design keeps the two primitives separate, for these reasons:
-- X-Wing's public key contains the X25519 key, which here is `EK_A.pub`, the invite's only secret (§4.5.8, I1). The offer would have to carry just the ML-KEM half, and Bob would assemble the full key from the invite.
+- X-Wing's public key contains the X25519 key, which here is `EK_A.pub`, a value that must not reach the server (§4.5.8, I1). The offer would have to carry just the ML-KEM half, and Bob would assemble the full key from the invite.
 - Its combiner does not bind the ML-KEM ciphertext and relies on ML-KEM's specific construction. This design binds the whole transcript instead, and the model analyses exactly this combiner.
 - It fixes ML-KEM-768, with no 1024 variant. A backend that offers X-Wing offers raw ML-KEM too, so it would save no integration work, and this design needs the raw form anyway.
 - It is an individual, non-IETF draft; the TLS hybrid whose shape this design follows is a standards-track RFC (RFC 10024).
@@ -497,9 +501,10 @@ Revisit this if no raw ML-KEM binding is practical on every platform.
 - **ML-KEM backend.** The golden transcript replays every party's randomness, so the ML-KEM implementation MUST expose the deterministic FIPS 203 functions `KeyGen_internal(d, z)` and `Encaps_internal(ek, m)`. It must do so on the JVM, Android and iOS, and pass ML-KEM known-answer vectors on each. Production uses them too: Alice stores the seed `(d, z)` and re-derives `kem_dk` from it (§4.5.2 step 6), which the randomized `KeyGen` cannot do, and the protocol's injected `Rng` (§11.1) supplies `(d, z)` and `m`, from the platform CSPRNG in production and from the seeded generator in the golden transcript. That keeps the golden transcript on the code path production runs. This deliberately departs from FIPS 203, which says the internal functions should not be exposed to applications except for testing, and that the module itself should sample the randomness. (FIPS 203 allows storing the seed its own `KeyGen` drew and expanding it later. Supplying `(d, z)` to `KeyGen_internal`, or `m` to `Encaps_internal`, from the application is the departure.) The cost is that a backend validated as a FIPS 140 module, which exposes only the randomized interfaces, cannot be the production backend as specified. The alternative is randomized `Encaps` for Bob in production, with a test-only backend for the golden transcript, and, on Alice's side, storing the 2,400-byte `kem_dk` instead of the seed (§4.5.2 step 6). Version 2 takes the seed and the single code path. Platform KEM APIs may not offer these, and the crypto backend in use today exposes no ML-KEM (see [crypto-backend.md](crypto-backend.md)). The choice, and what remains to verify before implementation starts, is recorded in [crypto-backend.md](crypto-backend.md).
 - **Versioning and tests.**
   - **Golden transcript (§11.1).** It is regenerated for a version 2 pairing, `vectors_version` is bumped, and `SUPPORTED_MAX_VERSION` becomes 2.
-  - **RNG draws.** Alice's ML-KEM seed (64 bytes) replaces her discovery-secret draw. Bob's encapsulation randomness `m` (32 bytes) comes after his key pair and before his name nonce.
+  - **RNG draws.** Alice's ML-KEM seed (64 bytes) comes after her key pair and discovery secret, which are drawn as in version 1. Bob's encapsulation randomness `m` (32 bytes) comes after his key pair and before his name nonce.
   - **New transcript cases.**
     - a version 2 pairing with its offer, offer token, `msgId` and Safety Number;
+    - an invite without `kem_commit` (rejected);
     - offers that are ignored: one with a bad commitment, one with a wrong-length `kem_ek`, one failing the modulus check;
     - a `KeyExchangeInit` with an altered `kem_ct` (key confirmation fails and the invite stays pending);
     - a version 1 init on a version 2 invite (rejected).
@@ -507,10 +512,10 @@ Revisit this if no raw ML-KEM binding is practical on every platform.
     - `SpecConformanceTest` recomputes the version 2 formulas from the primitives.
     - Fuzz targets cover `KemKeyOffer` parsing.
     - Atomicity tests cover the invite with its offer outbox entry.
-    - The session and pending-invite codecs migrate in `protocol_version`, the ML-KEM seed and `handshake_hash`.
+    - The session and pending-invite codecs migrate in `protocol_version`, the ML-KEM seed, the invite's `kem_commit` and `handshake_hash`.
     - `compat-test.sh`'s cross-version pairing checks the mixed-version cases above.
     - A symbolic ProVerif model of this handshake ([`formal/proverif/`](../formal/proverif/README.md)) checks the claims of §4.5.5, §4.5.6 and §4.5.8 about the handshake over every combination of invite state (secret, disclosed, replaced) and primitive state (each of X25519 and ML-KEM-768 intact or broken), including the attack on a disclosed invite described in §4.5.6. A negative control shows the division of labour there: without Bob's commitment check, an attacker who breaks X25519 and holds the invite learns Bob's `SK`. It does not cover the ratchet (§4.5.5's argument about later root keys), denial of service, post-compromise security, the version match of §4.5.4 step 1, or Alice trying several inits. `run.sh` fails on any result that differs from its expected value. The model MUST be re-run (`formal/proverif/run.sh`) after any change to this handshake.
-  - **Labels.** The new labels join `enum class Label`, the seed is held as `SecretBytes`, and the labels stay prefix-free (`LabelTest` checks this within each `Label.Use`, so the new labels need `Use` entries that put them in the same checks, including the SHA-256 input labels `InviteCommit` and `Handshake`).
+  - **Labels.** The new labels join `enum class Label`, the seed is held as `SecretBytes`, and the labels stay prefix-free (`LabelTest` checks this within each `Label.Use`, so the new labels need `Use` entries that put them in the same checks, including the SHA-256 input labels `KemCommit` and `Handshake`).
 
 #### 4.5.8 Security Claims, Assumptions and Invariants
 
@@ -525,14 +530,14 @@ Revisit this if no raw ML-KEM binding is practical on every platform.
 
 In every row, matching Safety Numbers imply the same `SK` on both sides. With a *replaced* invite, Bob pairs with the attacker's keys, so his number can match Alice's only if both hold the same `SK` (query `agree`), which the attacker does not know unless both primitives are broken (query `ssec`). With a *disclosed* invite the attacker can pair with Alice itself, as Bob, as in version 1 (§4.5.6), so Alice's side of that pairing is exposed until the Safety Numbers are compared. With a *replaced* invite it can also pair with Bob. That is the accepted TOFU risk (§2.3), not a break of the hybrid. All twelve combinations (three invite states, four primitive states) are queries in the ProVerif model (`formal/proverif/run.sh`), which checks each against the table, including that a pairing with matching Safety Numbers exists, so no row is vacuous.
 
-**I1. `EK_A.pub` and `discovery_secret` never leave the invite channel in recoverable form (normative).** This is the §4.2 rule, and version 2 makes it load-bearing. The KEM offer is public by design (the server holds `kem_ek`), so with both primitives broken the only thing between the server and `SK` is `EK_A.pub`, which is also the only secret in `discovery_secret = SHA-256(label || EK_A.pub || kem_ek)`. So:
+**I1. `EK_A.pub` and `discovery_secret` never leave the invite channel in recoverable form (normative).** This is the §4.2 rule. The two values are independent: neither can be computed from the other or from anything public. The KEM offer is public by design (the server holds `kem_ek`), so with both primitives broken, what stands between the server and `SK` is these two values. `EK_A.pub` is needed for the X25519 output, and `discovery_secret` for `SK` itself, which takes it through `handshake_hash` in its HKDF `info`. (That step treats HKDF-Expand under a known key as a random oracle; the either-primitive rows of the table don't depend on it.) `discovery_secret` alone also gives the discovery and offer mailboxes, so its holder can link them and deny service while the invite is open (§4.5.6). Their lifetimes differ. `discovery_secret` is not part of session state (§8.2): Alice keeps it with the pending invite, and it goes when the invite closes. Both devices keep `EK_A.pub` for the life of the session (`alice_ek_pub`), so it is the likelier one to leak, and on its own it gives none of the above (`scenario_ek_leak` in the model). So:
 - A client MUST NOT send `EK_A.pub` or `discovery_secret` to any server, in any request (path, query, header or body), in raw, hex, base64 or base64url form. Only values derived by a one-way function (the discovery and offer tokens, `alice_fp`, `key_confirmation`, routing tokens) may go out.
 - A client MUST NOT write either to a log, analytics event, crash report, diagnostic or bug-report bundle, or any other telemetry, nor show them raw in the UI. This covers Bob's client after he scans, and the copy of `EK_A.pub` that session state keeps (`alice_ek_pub`, §8.2).
 - `alice_fp = SHA-256(EK_A.pub)` is not secret, but a client SHOULD NOT log it either: it lets anyone holding a candidate key confirm it.
 
 **I2. The invite channel is confidential (an assumption, not an invariant).** I1 holds in the protocol; whether the invite stays secret is up to how it is shared. A QR code scanned in person keeps it secret. A URL (§4.3) passes through messengers, and the fallback link, `https://where.af0.net/invite#…`, loads a page from the app's own domain. Browsers do not send the fragment to the web server, but the page's script can read it. So the *secret* rows of the table apply to the fallback page only if that page is static, loads no third-party script and no analytics, never reads or forwards the fragment, and is served from an origin separate from the mailbox API. Where that can't be shown, treat a link-shared invite as *disclosed*. That is what version 2 is for.
 
-**What the model cannot see.** ProVerif works on symbolic terms, and the model leaves out the ratchet, denial of service, `expires_at`, post-compromise security, version matching and Alice's trying several inits. It shows that no derived value on the wire lets the attacker compute `EK_A.pub` (the model puts both tokens, the fingerprint of `EK_A.pub` as a worst case, and a routing token derived from both fingerprints on the public channel, as a regression guard for the handshake; `discovery_secret` has its own query). It cannot show that a hash of a 256-bit key doesn't reveal it, or that no code path logs it. Those are assumptions, covered by the tests below.
+**What the model cannot see.** ProVerif works on symbolic terms, and the model leaves out the ratchet, denial of service, `expires_at`, post-compromise security, version matching and Alice's trying several inits. It shows that a leak of `EK_A.pub` alone, with both primitives broken, reveals neither `discovery_secret` nor `SK`, and that no derived value on the wire lets the attacker compute `EK_A.pub` (the model puts both tokens, the fingerprint of `EK_A.pub` as a worst case, and a routing token derived from both fingerprints on the public channel, as a regression guard for the handshake; `discovery_secret` has its own query). It cannot show that a hash of a 256-bit key doesn't reveal it, or that no code path logs it. Those are assumptions, covered by the tests below.
 
 **Tests (with the version 2 implementation).**
 - A pairing test over a recording HTTP engine asserts that no request, in any role, contains `EK_A.pub` or `discovery_secret` in any of the encodings above. A test of the server's stored data would only show what the client sent, so it is redundant with this.
@@ -865,10 +870,10 @@ Because of the indistinguishable response invariant (§7.2), clients can impleme
 | Message authentication | ChaCha20-Poly1305 tag | 128-bit | Included in AEAD output; covers AAD |
 | Key exchange KDF | HKDF-SHA-256 | — | `info = "Where-v1-KeyExchange"` (initial SK) |
 | Initial routing tokens | HKDF-SHA-256 | 16-byte output each | pair-wise derived from SK and fingerprints (§4.2) |
-| Discovery token | HKDF-SHA-256 | 16-byte output | `ikm = discovery_secret` (32-byte random in v1, a commitment in v2, §4.5.2; from the QR payload), `salt = 0x00*32`, `info = "Where-v1-Discovery"` (§4.2) |
+| Discovery token | HKDF-SHA-256 | 16-byte output | `ikm = discovery_secret` (32-byte random, from the QR payload), `salt = 0x00*32`, `info = "Where-v1-Discovery"` (§4.2) |
 | Bootstrap KEM (Alice), v2 only | ML-KEM-768 (`kem_ek`, `kem_dk`) | 1,184-byte encapsulation key; stored as a 64-byte seed | Generated per invite; `kem_ek` posted as a key offer the invite commits to; seed deleted with `EK_A.priv` (§4.5.2) |
 | Hybrid `SK`, v2 only | HKDF-SHA-256 | 32-byte output | `ikm = kem_ss ‖ X25519 output`, `info = "Where-v2-HybridSK" ‖ handshake_hash` (§4.5.3) |
-| Invite commitment and offer mailbox, v2 only | SHA-256, HKDF-SHA-256 | 32-byte commitment, 16-byte token | `discovery_secret = SHA-256("Where-v2-InviteCommit" ‖ EK_A.pub ‖ kem_ek)`; `kem_offer_token` from it with `info = "Where-v2-KemOfferToken"` (§4.5.2) |
+| Invite commitment and offer mailbox, v2 only | SHA-256, HKDF-SHA-256 | 32-byte commitment, 16-byte token | `kem_commit = SHA-256("Where-v2-KemCommit" ‖ kem_ek)`, carried in the invite; `kem_offer_token` from `discovery_secret` with `info = "Where-v2-KemOfferToken"` (§4.5.2) |
 
 ### 8.2 Session State Per Friend-Pair
 
@@ -1108,7 +1113,7 @@ Alice also checks that `v` matches her invite's `protocol_version` and that `kem
   "kem_ek": "<base64, Alice's ML-KEM-768 encapsulation key, 1184 bytes>"
 }
 ```
-The offer has no body `msgId`, and a reader MUST NOT require one. A body `msgId` would show an invite holder, who can read the offer mailbox, the fresh random `msgId` of each re-post, and so let them delete it (§4.5.6). Decoding is not the problem (the subclasses default `msgId`). The reference encoder writes it (`encodeDefaults`), and the reference `post` builds the path from the payload's own `msgId`, so a re-post under a random id would put that id in the body. An implementation must not serialize `msgId` on the offer, and must pass the path `msgId` to the post call separately from the payload. Bob accepts it only if `SHA-256("Where-v2-InviteCommit" || EK_A.pub || kem_ek)` equals the invite's `discovery_secret` (§4.5.3).
+The offer has no body `msgId`, and a reader MUST NOT require one. A body `msgId` would show an invite holder, who can read the offer mailbox, the fresh random `msgId` of each re-post, and so let them delete it (§4.5.6). Decoding is not the problem (the subclasses default `msgId`). The reference encoder writes it (`encodeDefaults`), and the reference `post` builds the path from the payload's own `msgId`, so a re-post under a random id would put that id in the body. An implementation must not serialize `msgId` on the offer, and must pass the path `msgId` to the post call separately from the payload. Bob accepts it only if `SHA-256("Where-v2-KemCommit" || kem_ek)` equals the invite's `kem_commit` (§4.5.3).
 
 A version 2 client that sends a version 1 `KeyExchangeInit` (§4.5.7) MUST omit `kem_ct` entirely rather than send it as `null`.
 
@@ -1220,7 +1225,7 @@ While this protocol shares the core **Double Ratchet** design with Signal, it ma
 ### 12.5 Post-Quantum Resistance
 
 - **Signal:** Recently introduced **PQXDH** and **SPQR**, incorporating Kyber into the initial handshake and ratchet to provide post-quantum confidentiality.
-- **Where:** Version 1 relies entirely on X25519 (ECDH). Version 2 (proposed, §4.5) makes the bootstrap secret a hybrid of X25519 and ML-KEM-768, in the spirit of PQXDH. Where has no prekey server, so the inviter posts its KEM key to a mailbox derived from the invite, which commits to the key, and the QR code does not grow. Like PQXDH without SPQR, it gives post-quantum confidentiality but not post-quantum post-compromise security (§4.5.6, §13, item 2).
+- **Where:** Version 1 relies entirely on X25519 (ECDH). Version 2 (proposed, §4.5) makes the bootstrap secret a hybrid of X25519 and ML-KEM-768, in the spirit of PQXDH. Where has no prekey server, so the inviter posts its KEM key to a mailbox derived from the invite, and the invite commits to the key in 32 more bytes. Like PQXDH without SPQR, it gives post-quantum confidentiality but not post-quantum post-compromise security (§4.5.6, §13, item 2).
 
 ### 12.6 Safety Numbers
 
