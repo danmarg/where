@@ -1,0 +1,163 @@
+(* Where protocol version 2: hybrid X25519 + ML-KEM-768 bootstrap.
+   Symbolic (Dolev-Yao) model of docs/e2ee-location-sync.md §4.5.
+
+   This library holds the protocol; matrix.pv.in (one cell per combination of
+   invite state and broken primitive) and scenario_*.pv (the negative control)
+   pick the attacker's powers and state the queries. Run with ./run.sh.
+
+   Modelled:
+     - Alice's invite (EK_A.pub, a random discovery_secret, kem_commit) over a
+       private out-of-band channel, optionally leaked to the attacker (a shared URL, a photo), or
+       optionally replaced in transit (Bob then reads it from the public
+       channel, so the attacker can supply any invite it can build).
+     - The KemKeyOffer over the public channel, and Bob's check of kem_ek
+       against the commitment kem_commit = H(KemCommit, kem_ek).
+     - Optionally, a later leak of EK_A.pub alone (session state keeps it,
+       spec §8.2), to check that it gives nothing about the rendezvous.
+     - Bob's encapsulation, the handshake hash, the hybrid SK, the key
+       confirmation, the Safety Number, and one message each side sends
+       under a key derived from SK.
+     - What the server sees besides the handshake: the discovery and offer
+       tokens (HKDF of discovery_secret), the fingerprint of EK_A.pub (as a
+       worst case; it is only ever an input to deriving routing tokens), and the routing token, which
+       is derived from both fingerprints.
+     - Breaking X25519 as an oracle that returns the exponent of g^x for any
+       g^x the attacker supplies (discrete log), and breaking ML-KEM as an
+       oracle that returns the secret key for any public key.
+
+   Abstractions (deliberate):
+     - HKDF, HMAC, SHA-256 are random oracles / free functions; labels are
+       distinct constants. expires_at and protocol_version, which the spec
+       also binds into the handshake hash, are omitted (constants here).
+     - The Safety Number orders the two keys as (EK_A, EK_B) instead of
+       lower/higher; both sides compute the same value either way.
+     - ML-KEM is an ideal KEM. Implicit rejection is modelled as
+       decapsulation failure: in both cases a forged kem_ct makes key
+       confirmation fail.
+     - One honest scanner per invite (the invite is output once), and Alice
+       reads one KeyExchangeInit, where §4.5.4 step 2 has her try each. Two
+       honest scanners of one invite are not modelled.
+     - A symbolic model cannot see entropy or guessing: that a hash of
+       EK_A.pub does not reveal it, and that nothing writes it to a log, are
+       assumptions here, not results (spec §4.5.8).
+     - The X25519 low-order check, key deletion (forward secrecy), the
+       ratchet after the handshake, mailboxes, msgIds and the encrypted name
+       are not modelled. *)
+
+free c: channel.                  (* the server and the network *)
+free cq: channel [private].       (* the invite: QR code or link *)
+
+type exponent.
+type G.
+type kemsk.
+type kempk.
+type coins.
+type key.
+
+(* X25519 as Diffie-Hellman over a group *)
+const g: G [data].
+fun exp(G, exponent): G.
+equation forall x: exponent, y: exponent; exp(exp(g, x), y) = exp(exp(g, y), x).
+
+(* ML-KEM-768 as an ideal KEM *)
+fun kempk_of(kemsk): kempk.
+fun kemct(kempk, coins): bitstring.
+fun kemss(kempk, coins): bitstring.
+reduc forall sk: kemsk, r: coins;
+  decaps(sk, kemct(kempk_of(sk), r)) = kemss(kempk_of(sk), r).
+
+(* Hashes and KDFs *)
+fun H(bitstring): bitstring.
+fun kdf(bitstring, bitstring): key.          (* HKDF-SHA-256(ikm, info) *)
+fun mac(key, bitstring): bitstring.          (* HMAC-SHA-256 *)
+fun kconf(key): key.                         (* K_confirm from SK *)
+fun ksess(key): key.                         (* any session key derived from SK *)
+fun senc(key, bitstring): bitstring.
+reduc forall k: key, m: bitstring; sdec(k, senc(k, m)) = m.
+
+fun ktok(key, bitstring): bitstring.         (* routing token from the root key *)
+const L_commit, L_hs, L_sk, L_confirm, L_sn: bitstring.
+const L_tok_disc, L_tok_offer, L_fp: bitstring.
+
+(* Breaking oracles: switched on per scenario *)
+reduc forall x: exponent; dlog(exp(g, x)) = x [private].
+reduc forall sk: kemsk; kembreak(kempk_of(sk)) = sk [private].
+let DHBreaker = ! in(c, y: G); out(c, dlog(y)).
+let KEMBreaker = ! in(c, pk: kempk); out(c, kembreak(pk)).
+
+(* One secret per role, sent under SK-derived keys *)
+free secretA, secretB: bitstring [private].
+
+event BobInit(G, G, bitstring, key).      (* EK_A.pub, EK_B.pub, handshake_hash, SK *)
+event AliceAccept(G, G, bitstring, key).
+event BobSN(bitstring, key).              (* Safety Number, SK *)
+event AliceSN(bitstring, key).
+event InviteDS(bitstring).                (* discovery_secret, to ask whether the attacker learns it *)
+event InviteKey(G).                       (* EK_A.pub, likewise *)
+
+let Alice(leakInvite: bool, leakEK: bool) =
+  new a: exponent;
+  new ks: kemsk;
+  let ekA = exp(g, a) in
+  let kemek = kempk_of(ks) in
+  new ds: bitstring;                                      (* random, as in version 1 *)
+  let kc = H((L_commit, kemek)) in                        (* §4.5.2 step 2 *)
+  event InviteKey(ekA);
+  event InviteDS(ds);
+  (
+    out(cq, (ekA, ds, kc))                                (* the invite *)
+  | (if leakInvite then out(c, (ekA, ds, kc)))
+  | (if leakEK then out(c, ekA))                          (* EK_A.pub alone, e.g. from session state *)
+    (* Everything derived from the invite that the server sees (§4.2, §4.5.2):
+       the discovery token and the offer token, both HKDF outputs of ds. *)
+  | out(c, kdf(ds, L_tok_disc))
+  | out(c, kdf(ds, L_tok_offer))
+  | out(c, H((L_fp, ekA)))
+  | (
+    out(c, kemek);                                        (* KemKeyOffer *)
+    in(c, (ekB: G, ct: bitstring, conf: bitstring));      (* KeyExchangeInit *)
+    let ss = decaps(ks, ct) in
+    let dh = exp(ekB, a) in
+    let hh = H((L_hs, ekA, ds, kc, kemek, ekB, ct)) in    (* §4.5.3 step 5 *)
+    let sk = kdf((ss, dh), (L_sk, hh)) in                 (* §4.5.3 step 6 *)
+    if conf = mac(kconf(sk), (L_confirm, hh)) then        (* §4.5.3 step 7 *)
+    let sn = H((L_sn, ekA, ekB, hh)) in                   (* §4.5.3 step 8 *)
+    event AliceAccept(ekA, ekB, hh, sk);
+    event AliceSN(sn, sk);
+    (* A routing token carries both fingerprints, SHA-256 of each public key (§8.3). *)
+    out(c, ktok(sk, (H((L_fp, ekA)), H((L_fp, ekB)))));
+    out(c, senc(ksess(sk), secretA))
+  )).
+
+(* inviteCh is the private out-of-band channel, or the public one when the
+   attacker can also change the invite in transit. *)
+let Bob(inviteCh: channel, checkCommit: bool) =
+  in(inviteCh, (ekA: G, ds: bitstring, kc: bitstring));   (* scan *)
+  in(c, kemek: kempk);                                    (* fetched offer *)
+  if (not(checkCommit)) || kc = H((L_commit, kemek)) then (* §4.5.3 step 2 *)
+  new b: exponent;
+  new r: coins;
+  let ekB = exp(g, b) in
+  let ct = kemct(kemek, r) in
+  let ss = kemss(kemek, r) in
+  let dh = exp(ekA, b) in
+  let hh = H((L_hs, ekA, ds, kc, kemek, ekB, ct)) in
+  let sk = kdf((ss, dh), (L_sk, hh)) in
+  let sn = H((L_sn, ekA, ekB, hh)) in
+  event BobInit(ekA, ekB, hh, sk);
+  event BobSN(sn, sk);
+  out(c, (ekB, ct, mac(kconf(sk), (L_confirm, hh))));
+  out(c, ktok(sk, (H((L_fp, ekA)), H((L_fp, ekB)))));
+  out(c, senc(ksess(sk), secretB)).
+
+(* leakInvite: the attacker can read the invite.
+   tamperInvite: it can also replace the invite before Bob scans it, so Bob
+   reads it from the public channel (this implies leakInvite).
+   checkCommit is true in every real scenario; false only in the negative
+   control that shows the commitment check is what stops the MITM.
+   leakEK: the attacker learns EK_A.pub but not the rest of the invite. *)
+let Main(leakInvite: bool, tamperInvite: bool, breakDH: bool, breakKEM: bool, checkCommit: bool, leakEK: bool) =
+    (! Alice(leakInvite || tamperInvite, leakEK))
+  | (if tamperInvite then (! Bob(c, checkCommit)) else (! Bob(cq, checkCommit)))
+  | (if breakDH then DHBreaker)
+  | (if breakKEM then KEMBreaker).

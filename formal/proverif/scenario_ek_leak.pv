@@ -1,0 +1,21 @@
+(* A later leak of EK_A.pub alone (session state keeps it, spec §8.2), with
+   the invite otherwise secret and both X25519 and ML-KEM-768 broken.
+
+   discovery_secret is random and enters handshake_hash, so EK_A.pub alone
+   gives neither the rendezvous nor SK (spec §4.5.8, I1).
+
+   Expected:
+   - inviteDS: the attacker never learns discovery_secret: true.
+   - secretB, secretA: both secrets stay secret: true. The attacker can take
+     the X25519 output and kem_ss, but SK's info takes handshake_hash, which
+     takes discovery_secret.
+   - reach: a pairing with matching Safety Numbers exists (so the results
+     above are not vacuous): false, meaning reachable. *)
+
+query x: bitstring; event(InviteDS(x)) && attacker(x) ==> false.
+query attacker(secretB).
+query attacker(secretA).
+query sn: bitstring, k: key;
+  event(AliceSN(sn, k)) && event(BobSN(sn, k)) ==> false.
+
+process Main(false, false, true, true, true, true)
