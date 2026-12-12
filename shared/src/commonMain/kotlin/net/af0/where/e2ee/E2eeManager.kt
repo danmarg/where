@@ -103,7 +103,7 @@ data class FriendEntry(
         }
 
     val id: String get() = canonicalId(session.aliceFp, session.bobFp)
-    val safetyNumber: String get() = formatSafetyNumber(safetyNumber(session.aliceEkPub, session.bobEkPub))
+    val safetyNumber: String get() = formatSafetyNumber(safetyNumber(session.safetyNumberIkm))
 
     /**
      * True if this pairing came from [qr]: the session's inviter fingerprint is fixed at pairing

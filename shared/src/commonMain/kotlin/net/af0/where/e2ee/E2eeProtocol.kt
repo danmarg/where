@@ -176,7 +176,8 @@ internal object E2eeProtocol {
         input: SessionState,
     ): SessionState {
         val current = session.remoteDhPub.toHex()
-        val peerBootstrap = session.remoteDhPub == (if (session.isAlice) session.bobEkPub else session.aliceEkPub)
+        // Still on the peer's bootstrap key: its fingerprint is the peer's (the key itself isn't kept).
+        val peerBootstrap = fingerprint(session.remoteDhPub) == session.parties.remote
         val kept =
             session.skippedMessageKeys.filterKeys { id ->
                 val dh = id.substringBefore(':')
