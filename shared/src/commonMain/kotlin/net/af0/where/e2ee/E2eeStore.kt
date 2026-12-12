@@ -92,8 +92,10 @@ internal class E2eeStore(
                 skipped += "friend ${f.id.take(8)} (${e::class.simpleName})"
             }
         }
-        // Write migrated sessions back at once, so the fields they dropped leave the disk now,
-        // not at the friend's next save. The version is unchanged: the session is the same.
+        // Write migrated sessions back at once, so the rows drop the old fields now, not at the
+        // friend's next save. (SQLite may keep the old row bytes in free pages or the WAL until
+        // they are reused, as it does for every superseded session.) The version is unchanged:
+        // the session is the same.
         if (migrated.isNotEmpty()) {
             try {
                 database.transaction {
@@ -121,7 +123,7 @@ internal class E2eeStore(
                 .map { "${TimeSource.formatLocalTime(it.ts)} ${it.message}" }
         // Only the exception type: a decoding error's message can quote the stored JSON, keys included.
         skipped.filter { reportedSkips.add(it) }.forEach { addDiagnosticEvent("load: skipped unreadable $it") }
-        migrationFailure?.let { addDiagnosticEvent(it) }
+        migrationFailure?.takeIf { reportedSkips.add(it) }?.let { addDiagnosticEvent(it) }
     }
 
     private fun reloadFromDb() {

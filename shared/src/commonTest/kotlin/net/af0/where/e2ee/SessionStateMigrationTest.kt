@@ -9,6 +9,7 @@ import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -68,6 +69,33 @@ class SessionStateMigrationTest {
             val decoded = SessionStateCodec.decode(E2eeStore.json, SessionStateCodec.encode(E2eeStore.json, paired.session))
             assertFalse(decoded.migrated)
             assertEquals(paired.session, decoded.session)
+        }
+
+    /** Layouts that are neither current nor legacy are contradictory, so they are rejected. */
+    @OptIn(ExperimentalEncodingApi::class)
+    @Test
+    fun aMixedOrPartialLayoutIsRejected() =
+        runTest {
+            val alice = testE2eeManager(createTestSqlDriver())
+            val qr = alice.createInvite("A")
+            val (init, paired) = testE2eeManager(createTestSqlDriver()).processScannedQr(qr, "Bob")
+            val current = E2eeStore.json.parseToJsonElement(SessionStateCodec.encode(E2eeStore.json, paired.session)).jsonObject
+            val aliceKey = "aliceEkPub" to JsonPrimitive(Base64.encode(qr.ekPub.toByteArray()))
+            val bobKey = "bobEkPub" to JsonPrimitive(Base64.encode(init.ekPub))
+            val withoutIkm = current - "safetyNumberIkm"
+            val bad =
+                mapOf(
+                    "both legacy keys and the hash" to current + mapOf(aliceKey, bobKey),
+                    "one legacy key and the hash" to current + mapOf(aliceKey),
+                    "only aliceEkPub" to withoutIkm + mapOf(aliceKey),
+                    "only bobEkPub" to withoutIkm + mapOf(bobKey),
+                    "neither keys nor the hash" to withoutIkm,
+                )
+            bad.forEach { (what, fields) ->
+                assertFailsWith<IllegalArgumentException>(what) {
+                    SessionStateCodec.decode(E2eeStore.json, JsonObject(fields).toString())
+                }
+            }
         }
 
     private fun storedBlob(

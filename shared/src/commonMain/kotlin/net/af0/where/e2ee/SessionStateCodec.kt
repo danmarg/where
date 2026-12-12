@@ -11,7 +11,7 @@ import kotlinx.serialization.json.jsonObject
  * Number. They now keep only the Safety Number's input, [SessionState.safetyNumberIkm], because a
  * retained EK_A.pub plus a later break of X25519 recovers SK from the recorded KeyExchangeInit
  * (spec §5.5). A blob with the old fields is converted here: the hash is computed from them and
- * the keys are dropped. The caller writes the converted blob back, so the keys leave the disk too.
+ * the keys are dropped. The caller writes the converted blob back, so the stored row drops them too.
  */
 internal object SessionStateCodec {
     private const val LEGACY_ALICE_EK_PUB = "aliceEkPub"
@@ -20,29 +20,39 @@ internal object SessionStateCodec {
 
     class Decoded(val session: SessionState, val migrated: Boolean)
 
+    /**
+     * Accepts exactly two layouts: the current one (`safetyNumberIkm`, neither legacy key) and the
+     * legacy one (both legacy keys, no `safetyNumberIkm`). Anything else, such as one legacy key
+     * alone or legacy keys beside a `safetyNumberIkm`, is contradictory and rejected rather than
+     * guessed at; the caller skips such a row and leaves it on disk (E2eeStore).
+     */
     fun decode(
         json: Json,
         blob: String,
     ): Decoded {
         val stored = json.parseToJsonElement(blob).jsonObject
-        if (LEGACY_ALICE_EK_PUB !in stored && LEGACY_BOB_EK_PUB !in stored) {
-            return Decoded(json.decodeFromJsonElement(SessionState.serializer(), stored), migrated = false)
+        val hasAlice = LEGACY_ALICE_EK_PUB in stored
+        val hasBob = LEGACY_BOB_EK_PUB in stored
+        val hasIkm = SAFETY_NUMBER_IKM in stored
+        return when {
+            hasIkm && !hasAlice && !hasBob ->
+                Decoded(json.decodeFromJsonElement(SessionState.serializer(), stored), migrated = false)
+            !hasIkm && hasAlice && hasBob -> {
+                val fields = stored.toMutableMap()
+                val ikm =
+                    safetyNumberIkm(
+                        json.decodeFromJsonElement(DhPublicKey.Serializer, fields.remove(LEGACY_ALICE_EK_PUB)!!),
+                        json.decodeFromJsonElement(DhPublicKey.Serializer, fields.remove(LEGACY_BOB_EK_PUB)!!),
+                    )
+                fields[SAFETY_NUMBER_IKM] = json.encodeToJsonElement(SafetyNumberIkm.Serializer, ikm)
+                Decoded(json.decodeFromJsonElement(SessionState.serializer(), JsonObject(fields)), migrated = true)
+            }
+            // Field names only: never the values, which are key material.
+            else -> throw IllegalArgumentException(
+                "stored session has an inconsistent layout: " +
+                    "$SAFETY_NUMBER_IKM=$hasIkm $LEGACY_ALICE_EK_PUB=$hasAlice $LEGACY_BOB_EK_PUB=$hasBob",
+            )
         }
-        val fields = stored.toMutableMap()
-        val alice = fields.remove(LEGACY_ALICE_EK_PUB)
-        val bob = fields.remove(LEGACY_BOB_EK_PUB)
-        if (SAFETY_NUMBER_IKM !in fields) {
-            // Both are required in the old layout; a blob missing one fails to decode, as before.
-            requireNotNull(alice) { "stored session has no $LEGACY_ALICE_EK_PUB" }
-            requireNotNull(bob) { "stored session has no $LEGACY_BOB_EK_PUB" }
-            val ikm =
-                safetyNumberIkm(
-                    json.decodeFromJsonElement(DhPublicKey.Serializer, alice),
-                    json.decodeFromJsonElement(DhPublicKey.Serializer, bob),
-                )
-            fields[SAFETY_NUMBER_IKM] = json.encodeToJsonElement(SafetyNumberIkm.Serializer, ikm)
-        }
-        return Decoded(json.decodeFromJsonElement(SessionState.serializer(), JsonObject(fields)), migrated = true)
     }
 
     fun encode(
