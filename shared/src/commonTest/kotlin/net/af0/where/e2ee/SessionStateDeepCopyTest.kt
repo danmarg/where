@@ -35,8 +35,7 @@ class SessionStateDeepCopyTest {
             localDhPriv = DhPrivateKey(bytes(6)),
             localDhPub = DhPublicKey(bytes(7)),
             remoteDhPub = DhPublicKey(bytes(8)),
-            aliceEkPub = DhPublicKey(bytes(9)),
-            bobEkPub = DhPublicKey(bytes(10)),
+            safetyNumberIkm = SafetyNumberIkm(bytes(9)),
             aliceFp = Fingerprint(bytes(11)),
             bobFp = Fingerprint(bytes(12)),
             localFp = Fingerprint(bytes(13)),
@@ -63,8 +62,7 @@ class SessionStateDeepCopyTest {
         assertNotSame(original.localDhPriv.bytes, copy.localDhPriv.bytes)
         assertNotSame(original.localDhPub.bytes, copy.localDhPub.bytes)
         assertNotSame(original.remoteDhPub.bytes, copy.remoteDhPub.bytes)
-        assertNotSame(original.aliceEkPub.bytes, copy.aliceEkPub.bytes)
-        assertNotSame(original.bobEkPub.bytes, copy.bobEkPub.bytes)
+        assertNotSame(original.safetyNumberIkm.bytes, copy.safetyNumberIkm.bytes)
         assertNotSame(original.aliceFp.bytes, copy.aliceFp.bytes)
         assertNotSame(original.bobFp.bytes, copy.bobFp.bytes)
         assertNotSame(original.localFp!!.bytes, copy.localFp!!.bytes)

@@ -44,8 +44,9 @@ data class SessionState(
     val localDhPriv: DhPrivateKey,
     val localDhPub: DhPublicKey,
     val remoteDhPub: DhPublicKey,
-    val aliceEkPub: DhPublicKey,
-    val bobEkPub: DhPublicKey,
+    // Not the bootstrap keys themselves: see SafetyNumberIkm. Sessions stored with aliceEkPub and
+    // bobEkPub are migrated on load (SessionStateCodec).
+    val safetyNumberIkm: SafetyNumberIkm,
     val aliceFp: Fingerprint,
     val bobFp: Fingerprint,
     // Null (stored as "") in sessions from before these fields existed; see EmptyAsNullSerializer.
@@ -114,8 +115,7 @@ data class SessionState(
             prevSendHeaderKey = prevSendHeaderKey?.copyOf(),
             localDhPub = localDhPub.copyOf(),
             remoteDhPub = remoteDhPub.copyOf(),
-            aliceEkPub = aliceEkPub.copyOf(),
-            bobEkPub = bobEkPub.copyOf(),
+            safetyNumberIkm = safetyNumberIkm.copyOf(),
             aliceFp = aliceFp.copyOf(),
             bobFp = bobFp.copyOf(),
             localFp = localFp?.copyOf(),
@@ -149,7 +149,7 @@ data class SessionState(
     private fun keyFields(): Array<KeyBytes?> =
         arrayOf(
             rootKey, sendChainKey, recvChainKey, sendToken, recvToken,
-            localDhPriv, localDhPub, remoteDhPub, aliceEkPub, bobEkPub,
+            localDhPriv, localDhPub, remoteDhPub, safetyNumberIkm,
             aliceFp, bobFp, localFp, remoteFp, prevSendToken,
             prevSendHeaderKey, headerKey, sendHeaderKey, nextHeaderKey,
         )

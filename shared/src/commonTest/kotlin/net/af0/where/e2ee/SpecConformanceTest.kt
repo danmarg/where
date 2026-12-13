@@ -52,6 +52,26 @@ class SpecConformanceTest {
 
     private fun utf8(s: String) = s.encodeToByteArray()
 
+    private fun compareUnsigned(
+        a: ByteArray,
+        b: ByteArray,
+    ): Int {
+        for (i in a.indices) {
+            val d = (a[i].toInt() and 0xFF) - (b[i].toInt() and 0xFF)
+            if (d != 0) return d
+        }
+        return 0
+    }
+
+    /**
+     * §4.4 fingerprints, SHA-256 of EK_A.pub (from the invite) and EK_B.pub (from the init), by
+     * party rather than from the states' own fields. Sessions don't keep the keys themselves.
+     */
+    private val bootstrapFps: Pair<ByteArray, ByteArray> by lazy {
+        val init = decodeMailboxPayload(steps[1].effects().single().str("body")) as KeyExchangeInitPayload
+        sha256(steps[0].state().hex("ek_pub")) to sha256(init.ekPub)
+    }
+
     /** §8.3 Routing Token Derivation (and §4.4 for the initial ones, from SK). */
     private fun token(
         ikm: ByteArray,
@@ -131,14 +151,12 @@ class SpecConformanceTest {
 
         val bob = steps[1].state()
         val alice = steps[2].state()
-        val aliceEk = bob.hex("alice_ek_pub")
-        val bobEk = bob.hex("bob_ek_pub")
-        assertHex(aliceEk, invite.str("ek_pub"), "Bob holds Alice's invite key")
-        val sk = x25519(invite.hex("ek_priv"), bobEk)
-        assertHex(sk, steps[2].str("sk"), "SK = X25519(EK_A.priv, EK_B.pub)")
+        val aliceEk = invite.hex("ek_pub")
         // §4.4 key confirmation and §9.3 encrypted name, in Bob's KeyExchangeInit.
         val init = decodeMailboxPayload(steps[1].effects().single().str("body")) as KeyExchangeInitPayload
-        assertHex(bobEk, init.ekPub.toHex(), "the init carries EK_B.pub")
+        val bobEk = init.ekPub
+        val sk = x25519(invite.hex("ek_priv"), bobEk)
+        assertHex(sk, steps[2].str("sk"), "SK = X25519(EK_A.priv, EK_B.pub)")
         val kConfirm = hkdf(sk, null, utf8("Where-v1-ConfirmKey"), 32)
         assertHex(hmacSha256(kConfirm, utf8("Where-v1-Confirm") + aliceEk + bobEk), init.keyConfirmation.toHex(), "key_confirmation")
         val kName = hkdf(sk, null, utf8("Where-v1-SuggestedName"), 32)
@@ -153,9 +171,12 @@ class SpecConformanceTest {
 
         val aliceFp = sha256(aliceEk)
         val bobFp = sha256(bobEk)
+        // §3.4: the Safety Number's input, SHA-256 of the two keys in unsigned byte order.
+        val (lower, higher) = if (compareUnsigned(aliceEk, bobEk) <= 0) aliceEk to bobEk else bobEk to aliceEk
         for (s in listOf(bob, alice)) {
             assertHex(aliceFp, s.str("alice_fp"), "alice_fp = SHA-256(EK_A.pub)")
             assertHex(bobFp, s.str("bob_fp"), "bob_fp = SHA-256(EK_B.pub)")
+            assertHex(sha256(lower + higher), s.str("safety_number_ikm"), "safety_number_ikm = SHA-256(lower_EK.pub || higher_EK.pub)")
         }
 
         // §4.4: (ck0 || ck1 || rk0 || hk0 || hk1 || nhk) = HKDF(SK, "Where-v1-KeyExchange", 192).
@@ -204,8 +225,7 @@ class SpecConformanceTest {
             last[party] = now
             if (prev == null || prev.str("type") != "paired" || now.str("type") != "paired") continue
             // §4.4 fingerprints, by party (not the state's own local/remote fields).
-            val aliceFp = sha256(now.hex("alice_ek_pub"))
-            val bobFp = sha256(now.hex("bob_ek_pub"))
+            val (aliceFp, bobFp) = bootstrapFps
             val (me, peer) = if (party == "alice") aliceFp to bobFp else bobFp to aliceFp
             assertHex(me, now.str("local_fp"), "step $i: local_fp")
             assertHex(peer, now.str("remote_fp"), "step $i: remote_fp")
@@ -263,8 +283,7 @@ class SpecConformanceTest {
             assertEquals(if (seq == 1L) prev.str("prev_send_token") else prev.str("send_token"), put.str("mailbox"), "step $i: mailbox")
             val headerKey = if (seq == 1L) prev.hex("prev_send_header_key") else prev.hex("send_header_key")
             // §4.4: alice_fp = SHA-256(EK_A.pub), bob_fp = SHA-256(EK_B.pub); the sender is the party.
-            val aliceFp = sha256(prev.hex("alice_ek_pub"))
-            val bobFp = sha256(prev.hex("bob_ek_pub"))
+            val (aliceFp, bobFp) = bootstrapFps
             val (senderFp, recipientFp) = if (party == "alice") aliceFp to bobFp else bobFp to aliceFp
             val env = frame.envelope
             val header = aeadDecrypt(headerKey, env.copyOfRange(0, 12), env.copyOfRange(12, env.size), aliceFp + bobFp)

@@ -196,6 +196,18 @@ class DiscoverySecret(bytes: ByteArray) : SecretBytes(bytes, KEY_SIZE) {
     }
 }
 
+/**
+ * The Safety Number's input keying material (§3.4), SHA-256 of the two bootstrap public keys in
+ * byte order; 32 bytes. Sessions keep this instead of the keys themselves, so a later leak of
+ * session state does not hand out EK_A.pub (spec §5.5).
+ */
+@Serializable(with = SafetyNumberIkm.Serializer::class)
+class SafetyNumberIkm(bytes: ByteArray) : PublicBytes(bytes, KEY_SIZE) {
+    override fun copyOf() = SafetyNumberIkm(bytes.copyOf())
+
+    internal object Serializer : KeyBytesSerializer<SafetyNumberIkm>("SafetyNumberIkm", ::SafetyNumberIkm)
+}
+
 /** X25519 public key; 32 bytes. */
 @Serializable(with = DhPublicKey.Serializer::class)
 class DhPublicKey(bytes: ByteArray) : PublicBytes(bytes, SIZE) {
