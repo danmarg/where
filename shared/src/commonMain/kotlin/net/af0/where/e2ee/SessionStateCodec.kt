@@ -13,11 +13,14 @@ import kotlinx.serialization.json.jsonObject
  * (spec §5.5). A blob with the old fields is converted here: the hash is computed from them and
  * the keys are dropped. The caller writes the converted blob back, so the stored row drops them too.
  *
- * TODO(2027-04-01): remove the legacy branch. A device converts on its first launch of a release
- * with this code (Dec 2026); one that hasn't launched for ~90 days has lost its sessions to mailbox
- * retention anyway (MAILBOX_RETENTION_SECONDS), so after that a legacy row only loses a friend that
- * needed a re-pair regardless. Keep rejecting the old fields (they then show as skipped rows in
- * diagnostics, not silently dropped). Also remove: the migrated-row write-back in
+ * TODO(not before 2027-04-01): remove the legacy branch, once Play Console / App Store Connect show
+ * builds older than this code (#505, Dec 2026) are a negligible share of active installs. A device
+ * converts on its first launch of a build with this code. The date alone is not enough: it covers a
+ * device that stopped launching the app (after ~90 days its sessions are lost to mailbox retention,
+ * MAILBOX_RETENTION_SECONDS, anyway), but not one still running an old build without updating,
+ * whose sessions are live and would be lost if it skipped straight to a build without this branch.
+ * Keep rejecting the old fields (they then show as skipped rows in diagnostics, not silently
+ * dropped). Also remove: the migrated-row write-back in
  * E2eeStore.loadFromDb and its query (updateSessionBlob in Friends.sq),
  * SessionStateMigrationTest, SessionStateGoldenTest's LEGACY_JSON / PRE_IKM_ALICE_INIT_JSON cases,
  * SessionMigrationResidueTest, and the conversion sentence in spec §8.2.
