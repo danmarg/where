@@ -4,6 +4,7 @@ import dev.icerock.moko.resources.desc.Raw
 import dev.icerock.moko.resources.desc.Resource
 import dev.icerock.moko.resources.desc.ResourceFormatted
 import dev.icerock.moko.resources.desc.StringDesc
+import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -151,6 +152,8 @@ class LocationRepository(
 
     private val pollWakeSignal = Channel<Unit>(Channel.CONFLATED)
 
+    // A read-only view of rapidState.trigger that needs no scope (stateIn would need one).
+    @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
     override val lastRapidPollTrigger: StateFlow<Long> =
         object : StateFlow<Long> {
             override val value: Long get() = rapidState.value.trigger
