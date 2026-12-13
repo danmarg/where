@@ -1,9 +1,11 @@
 (* Where protocol version 2: hybrid X25519 + ML-KEM-768 bootstrap.
    Symbolic (Dolev-Yao) model of docs/e2ee-location-sync.md §4.5.
 
-   This library holds the protocol; matrix.pv.in (one cell per combination of
-   invite state and broken primitive) and scenario_*.pv (the negative control)
-   pick the attacker's powers and state the queries. Run with ./run.sh.
+   This library holds the protocol. The query files pick the attacker's powers
+   and state the queries: matrix.pv.in (one cell per combination of invite state
+   and broken primitive), ephemeral.pv.in (leaks of secret ephemeral material,
+   through MainLeak), scenario_sanity_no_commit_check.pv (the negative control)
+   and scenario_ek_leak.pv (EK_A.pub leaked alone). Run with ./run.sh.
 
    Modelled:
      - Alice's invite (EK_A.pub, a random discovery_secret, kem_commit) over a
@@ -58,6 +60,7 @@ type key.
 fun exp2bit(exponent): bitstring [typeConverter].
 fun kemsk2bit(kemsk): bitstring [typeConverter].
 fun coins2bit(coins): bitstring [typeConverter].
+fun G2bit(G): bitstring [typeConverter].
 
 (* X25519 as Diffie-Hellman over a group *)
 const g: G [data].
@@ -118,7 +121,7 @@ let Alice(leakInvite: bool, leakEK: bool, late: bool, leakA: bool, leakKS: bool,
   (
     out(cq, (ekA, ds, kc))                                (* the invite *)
   | (if leakInvite then out(c, (ekA, ds, kc)))
-  | (if leakEK then out(c, ekA))                          (* EK_A.pub alone, e.g. from session state *)
+  | (if leakEK then Leak(late, G2bit(ekA)))              (* EK_A.pub alone, e.g. from Bob's bootstrap-window state *)
   | (if leakA then Leak(late, exp2bit(a)))                (* EK_A.priv *)
   | (if leakKS then Leak(late, kemsk2bit(ks)))            (* the ML-KEM seed, i.e. kem_dk *)
   | (if leakDS then Leak(late, ds))                       (* discovery_secret alone *)
