@@ -114,6 +114,12 @@ private const val RECEIVED_IDS_TTL_MS = 7 * 24 * 60 * 60 * 1000L
  * How long an unread message other than a session frame is kept. A KeyExchangeInit only matters
  * while its invite is valid (48 h), so there's no reason to hold a scanner's key and name for
  * [MAILBOX_TTL_MS]; any other type (or junk) gets no more than that either.
+ *
+ * This is also a lower bound clients rely on: the proposed protocol version 2 posts a KemKeyOffer
+ * when an invite is created and caps the invite's expiry at 6 days so the offer outlives it
+ * (spec §4.5.2 step 3, §10.2). Shortening this below 7 days breaks those invites; the server can't
+ * tell an offer from junk, so it can't be given a separate TTL. When version 2 is implemented this
+ * moves to a shared constant, like MAILBOX_RETENTION_SECONDS, and the client's cap is derived from it.
  */
 internal const val SHORT_MESSAGE_TTL_MS = 7 * 24 * 60 * 60 * 1000L
 
