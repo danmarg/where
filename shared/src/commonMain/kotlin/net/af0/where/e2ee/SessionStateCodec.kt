@@ -12,6 +12,15 @@ import kotlinx.serialization.json.jsonObject
  * retained EK_A.pub plus a later break of X25519 recovers SK from the recorded KeyExchangeInit
  * (spec §5.5). A blob with the old fields is converted here: the hash is computed from them and
  * the keys are dropped. The caller writes the converted blob back, so the stored row drops them too.
+ *
+ * TODO(2027-04-01): remove the legacy branch. A device converts on its first launch of a release
+ * with this code (Dec 2026); one that hasn't launched for ~90 days has lost its sessions to mailbox
+ * retention anyway (MAILBOX_RETENTION_SECONDS), so after that a legacy row only loses a friend that
+ * needed a re-pair regardless. Keep rejecting the old fields (they then show as skipped rows in
+ * diagnostics, not silently dropped). Also remove: the migrated-row write-back in
+ * E2eeStore.loadFromDb and its query (updateSessionBlob in Friends.sq),
+ * SessionStateMigrationTest, SessionStateGoldenTest's LEGACY_JSON / PRE_IKM_ALICE_INIT_JSON cases,
+ * SessionMigrationResidueTest, and the conversion sentence in spec §8.2.
  */
 internal object SessionStateCodec {
     private const val LEGACY_ALICE_EK_PUB = "aliceEkPub"
