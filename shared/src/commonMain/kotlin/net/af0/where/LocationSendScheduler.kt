@@ -11,8 +11,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.selects.onTimeout
-import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 import net.af0.where.e2ee.LocationClient
 
@@ -311,10 +309,8 @@ class LocationSendScheduler(
                 if (wait == null) {
                     signal.receive()
                 } else {
-                    select {
-                        signal.onReceive {}
-                        onTimeout(wait) {}
-                    }
+                    // A signal dropped by the timeout racing it is harmless: the loop re-checks anyway.
+                    withTimeoutOrNull(wait) { signal.receive() }
                 }
                 continue
             }
