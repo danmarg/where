@@ -47,7 +47,7 @@ The model puts the discovery and offer tokens, the fingerprint of `EK_A.pub` (a 
 
 ## A leak of `EK_A.pub` alone
 
-`scenario_ek_leak`: the invite stays secret, but the attacker later learns `EK_A.pub` (session state keeps it, spec §8.2), and both primitives are broken. `discovery_secret` stays secret (`inviteDS`), so the rendezvous mailboxes stay unlinkable to that key, and so do both secrets (`secretB`, `secretA`), because `SK` takes `handshake_hash`, which takes `discovery_secret`. A pairing with matching Safety Numbers is still reachable, so the results are not vacuous. With the earlier design, where `discovery_secret` was a hash of `EK_A.pub` and `kem_ek`, all three fail.
+`scenario_ek_leak`: the invite stays secret, but the attacker later learns `EK_A.pub` (Bob's ratchet state holds it until his first DH ratchet step, spec §8.2), and both primitives are broken. `discovery_secret` stays secret (`inviteDS`), so the rendezvous mailboxes stay unlinkable to that key, and so do both secrets (`secretB`, `secretA`), because `SK` takes `handshake_hash`, which takes `discovery_secret`. A pairing with matching Safety Numbers is still reachable, so the results are not vacuous. With the earlier design, where `discovery_secret` was a hash of `EK_A.pub` and `kem_ek`, all three fail.
 
 ## Leaks of secret ephemeral material
 

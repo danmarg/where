@@ -1,4 +1,5 @@
-(* A later leak of EK_A.pub alone (session state keeps it, spec §8.2), with
+(* A later leak of EK_A.pub alone (Bob's ratchet state holds it until his
+   first DH ratchet step, spec §8.2), with
    the invite otherwise secret and both X25519 and ML-KEM-768 broken.
 
    discovery_secret is random and enters handshake_hash, so EK_A.pub alone

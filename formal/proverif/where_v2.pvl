@@ -14,8 +14,8 @@
        channel, so the attacker can supply any invite it can build).
      - The KemKeyOffer over the public channel, and Bob's check of kem_ek
        against the commitment kem_commit = H(KemCommit, kem_ek).
-     - Optionally, a later leak of EK_A.pub alone (session state keeps it,
-       spec §8.2), to check that it gives nothing about the rendezvous.
+     - Optionally, a later leak of EK_A.pub alone (Bob's ratchet state holds
+       it until his first DH ratchet step, spec §8.2), to check that it gives nothing about the rendezvous.
      - Bob's encapsulation, the handshake hash, the hybrid SK, the key
        confirmation, the Safety Number, and one message each side sends
        under a key derived from SK.
