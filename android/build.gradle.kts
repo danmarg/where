@@ -63,8 +63,8 @@ android {
         applicationId = "net.af0.where"
         minSdk = 26
         targetSdk = 36
-        versionCode = 163
-        versionName = "2026.12.13.3"
+        versionCode = 164
+        versionName = "2026.12.13.4"
 
         // JNA (a transitive dep of the libsodium bindings) ships dispatch stubs for
         // legacy ABIs no Android device has used in years (armeabi, mips, mips64),
