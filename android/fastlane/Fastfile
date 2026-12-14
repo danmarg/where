@@ -101,7 +101,7 @@ platform :android do
 
     # The tag goes on deploy's version-bump commit, the commit Play got, not on unrelated later
     # work. Later commits are allowed only if they touch nothing but ios/ (e.g. the iOS deploy's
-    # own version bump) or android/fastlane/ (not a Gradle input): the APKs are built from HEAD,
+    # own version bump), android/fastlane/ or *.md (not Gradle inputs): the APKs are built from HEAD,
     # so its Android build inputs must be the bump commit's, or F-Droid's rebuild of the tag won't
     # match them. FORCE_RETAG=1 skips this and tags HEAD (e.g. repairing at an older commit).
     target = head
@@ -113,15 +113,17 @@ platform :android do
         "No \"#{prefix.strip}\" commit in HEAD's recent history. Run deploy first, or set " \
         "FORCE_RETAG=1 to tag HEAD anyway.",
       ) unless bump
-      unless system("git", "diff", "--quiet", bump, head, "--", ":(top)", ":(top,exclude)ios", ":(top,exclude)android/fastlane")
-        changed = `git diff --name-only #{bump} #{head} -- ":(top)" ":(top,exclude)ios" ":(top,exclude)android/fastlane"`.strip
+      # Pathspecs from the repo root (fastlane runs in android/). Markdown isn't a build input either.
+      not_inputs = [":(top)", ":(top,exclude)ios", ":(top,exclude)android/fastlane", ":(top,exclude,glob)**/*.md"]
+      unless system("git", "diff", "--quiet", bump, head, "--", *not_inputs)
+        changed = IO.popen(["git", "diff", "--name-only", bump, head, "--", *not_inputs], &:read).strip
         UI.user_error!(
           "Commits after the version bump (#{bump[0, 8]}) change Android build inputs, so HEAD " \
           "(#{head[0, 8]}) wouldn't build what the tag points at. Put them before the bump (or " \
           "check out the bump commit), or set FORCE_RETAG=1 to tag HEAD anyway:\n#{changed}",
         )
       end
-      UI.message("Tagging the version bump #{bump[0, 8]} (later commits only touch ios/ or fastlane).") if bump != head
+      UI.message("Tagging the version bump #{bump[0, 8]} (later commits only touch ios/, fastlane or docs).") if bump != head
       target = bump
     end
 

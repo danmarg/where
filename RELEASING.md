@@ -65,7 +65,7 @@ with a clean tree. It:
 - Checks, before pushing `main` (the push still happens before the build and upload finish): `v<versionName>` on GitHub (a failing `git ls-remote` aborts
   the lane rather than skipping the check), then that HEAD is the version-bump commit
   (`Bump Android version to <versionName> ...`) or only adds commits after it that touch nothing
-  but `ios/` or `android/fastlane/` (e.g. the iOS deploy's version bump), so HEAD builds the same APKs the bump commit
+  but `ios/`, `android/fastlane/` or `*.md` files (e.g. the iOS deploy's version bump), so HEAD builds the same APKs the bump commit
   would. `FORCE_RETAG=1` skips the bump-commit check (the tag then goes on HEAD), and also replaces an annotated remote tag with a lightweight one.
 - Stops unless HEAD is on `origin/main`; a local `main` that is only ahead (deploy's
   version-bump commit) is pushed after those checks.
