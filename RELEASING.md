@@ -64,7 +64,9 @@ This is `android fastlane release_github_binaries`. Run it after step 2's `deplo
 with a clean tree. It:
 - Checks, before pushing `main` (the push still happens before the build and upload finish): `v<versionName>` on GitHub (a failing `git ls-remote` aborts
   the lane rather than skipping the check), then that HEAD is the version-bump commit
-  (`Bump Android version to <versionName> ...`). `FORCE_RETAG=1` skips the bump-commit check, and also replaces an annotated remote tag at HEAD with a lightweight one.
+  (`Bump Android version to <versionName> ...`) or only adds commits after it that touch nothing
+  but `ios/` or `android/fastlane/` (e.g. the iOS deploy's version bump), so HEAD builds the same APKs the bump commit
+  would. `FORCE_RETAG=1` skips the bump-commit check (the tag then goes on HEAD), and also replaces an annotated remote tag with a lightweight one.
 - Stops unless HEAD is on `origin/main`; a local `main` that is only ahead (deploy's
   version-bump commit) is pushed after those checks.
 - Stops if `v<versionName>` is already on GitHub at another commit: that version was released,
@@ -74,7 +76,7 @@ with a clean tree. It:
 - Runs `./gradlew clean`, then builds signed `standardGms` (universal) and `standardFdroid`
   (per-ABI) release APKs. The clean matters: leftover incremental output changes the dex, and
   F-Droid's reproducible-build check then rejects the release.
-- Tags the commit that was built (HEAD as of the start) as `v<versionName>` and pushes the tag (lightweight, so F-Droid records the commit).
+- Tags the version-bump commit (HEAD with `FORCE_RETAG=1`) as `v<versionName>` and pushes the tag (lightweight, so F-Droid records the commit).
 - Creates a GitHub Release at that tag and uploads all the APKs as assets.
 
 Nothing else is manual. `fdroiddata/metadata/net.af0.where.yml` has `AutoUpdateMode: Version` and

@@ -97,6 +97,33 @@ platform :android do
     tag = "v#{version_name}"
     repo = "danmarg/where"
     head = `git rev-parse HEAD`.strip
+    force = ENV["FORCE_RETAG"] == "1"
+
+    # The tag goes on deploy's version-bump commit, the commit Play got, not on unrelated later
+    # work. Later commits are allowed only if they touch nothing but ios/ (e.g. the iOS deploy's
+    # own version bump) or android/fastlane/ (not a Gradle input): the APKs are built from HEAD,
+    # so its Android build inputs must be the bump commit's, or F-Droid's rebuild of the tag won't
+    # match them. FORCE_RETAG=1 skips this and tags HEAD (e.g. repairing at an older commit).
+    target = head
+    unless force
+      prefix = "Bump Android version to #{version_name} "
+      bump = `git log -200 --format=%H%x09%s HEAD`.lines.map { |l| l.chomp.split("\t", 2) }
+        .find { |_, s| s&.start_with?(prefix) }&.first
+      UI.user_error!(
+        "No \"#{prefix.strip}\" commit in HEAD's recent history. Run deploy first, or set " \
+        "FORCE_RETAG=1 to tag HEAD anyway.",
+      ) unless bump
+      unless system("git", "diff", "--quiet", bump, head, "--", ":(top)", ":(top,exclude)ios", ":(top,exclude)android/fastlane")
+        changed = `git diff --name-only #{bump} #{head} -- ":(top)" ":(top,exclude)ios" ":(top,exclude)android/fastlane"`.strip
+        UI.user_error!(
+          "Commits after the version bump (#{bump[0, 8]}) change Android build inputs, so HEAD " \
+          "(#{head[0, 8]}) wouldn't build what the tag points at. Put them before the bump (or " \
+          "check out the bump commit), or set FORCE_RETAG=1 to tag HEAD anyway:\n#{changed}",
+        )
+      end
+      UI.message("Tagging the version bump #{bump[0, 8]} (later commits only touch ios/ or fastlane).") if bump != head
+      target = bump
+    end
 
     # The tag on GitHub is the authority (a local tag may be stale). One at another commit means
     # this version was already released: re-tagging it would replace that release's APKs with a
@@ -112,10 +139,9 @@ platform :android do
     # The unpeeled ref: the tag object itself. It differs from remote_tag for an annotated tag.
     remote_obj = remote_refs.find { |_, ref| !ref.end_with?("^{}") }&.first
     annotated = !remote_obj.nil? && remote_obj != remote_tag
-    force = ENV["FORCE_RETAG"] == "1"
-    if remote_tag && remote_tag != head && !force
+    if remote_tag && remote_tag != target && !force
       UI.user_error!(
-        "#{tag} is already released at #{remote_tag[0, 8]}, not HEAD (#{head[0, 8]}). Bump the version " \
+        "#{tag} is already released at #{remote_tag[0, 8]}, not #{target[0, 8]}. Bump the version " \
         "first (./build.sh --deploy-android-internal), or set FORCE_RETAG=1 to move the tag.",
       )
     end
@@ -124,18 +150,6 @@ platform :android do
     # needs a lightweight tag, and a warning after the long upload is easy to miss.
     if annotated && !force
       UI.user_error!("#{tag} on origin is annotated; F-Droid needs a lightweight tag. Rerun with FORCE_RETAG=1 to replace it.")
-    end
-
-    # HEAD must be deploy's version-bump commit, so the tag lands on the commit Play got, not on
-    # unrelated later work (the APKs are built from HEAD, so the tag must be HEAD). FORCE_RETAG=1
-    # skips this (e.g. repairing at an older commit).
-    subject = `git log -1 --format=%s HEAD`.strip
-    unless force || subject.start_with?("Bump Android version to #{version_name} ")
-      UI.user_error!(
-        "HEAD (#{head[0, 8]}, \"#{subject}\") isn't the version-bump commit for #{version_name}. " \
-        "The tag must point at the commit that was built, so put later commits before the bump (or " \
-        "check out the bump commit), or set FORCE_RETAG=1 to tag HEAD anyway.",
-      )
     end
 
     # F-Droid builds the tag from GitHub, so HEAD must be on origin/main. A local main that is
@@ -166,17 +180,17 @@ platform :android do
     # recorded that tag-object hash verbatim as the build "commit" instead of peeling it,
     # producing a real (if harmless) provenance mismatch against what actually got built.
     # A lightweight tag's SHA-1 IS the commit hash, so there's nothing to peel.
-    # Tag the commit we built (captured before the build), not whatever HEAD is now.
+    # Tag the commit chosen above (from HEAD as captured before the build), not whatever HEAD is now.
     UI.user_error!("HEAD moved during the build; refusing to tag.") unless `git rev-parse HEAD`.strip == head
-    sh("git", "tag", "-f", tag, head)
+    sh("git", "tag", "-f", tag, target)
     if remote_tag.nil?
       UI.message("Pushing new tag #{tag}...")
       sh("git", "push", "origin", "refs/tags/#{tag}")
     elsif annotated && force
-      UI.important("FORCE_RETAG: replacing annotated #{tag} with a lightweight tag at #{head[0, 8]}.")
+      UI.important("FORCE_RETAG: replacing annotated #{tag} with a lightweight tag at #{target[0, 8]}.")
       sh("git", "push", "--force", "origin", "refs/tags/#{tag}")
-    elsif remote_tag != head
-      UI.important("FORCE_RETAG: moving #{tag} from #{remote_tag[0, 8]} to #{head[0, 8]}.")
+    elsif remote_tag != target
+      UI.important("FORCE_RETAG: moving #{tag} from #{remote_tag[0, 8]} to #{target[0, 8]}.")
       sh("git", "push", "--force", "origin", "refs/tags/#{tag}")
     end
 
