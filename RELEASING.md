@@ -65,17 +65,18 @@ with a clean tree. It:
 - Checks, before pushing `main` (the push still happens before the build and upload finish): `v<versionName>` on GitHub (a failing `git ls-remote` aborts
   the lane rather than skipping the check), then that HEAD is the version-bump commit
   (`Bump Android version to <versionName> ...`) or only adds commits after it that touch nothing
-  but `ios/`, `android/fastlane/` or `*.md` files (e.g. the iOS deploy's version bump), so HEAD builds the same APKs the bump commit
-  would. `FORCE_RETAG=1` skips the bump-commit check (the tag then goes on HEAD), and also replaces an annotated remote tag with a lightweight one.
+  but `ios/`, `android/fastlane/` or `*.md` files (e.g. the iOS deploy's version bump), so the tag holds HEAD's Android code. `FORCE_RETAG=1` skips the bump-commit check (the tag then goes on HEAD), and also replaces an annotated remote tag with a lightweight one.
 - Stops unless HEAD is on `origin/main`; a local `main` that is only ahead (deploy's
   version-bump commit) is pushed after those checks.
 - Stops if `v<versionName>` is already on GitHub at another commit: that version was released,
   so run `deploy` first. Run it again at the same commit (say, after a failed upload) and it just
   re-uploads. To repair a release at its original commit, check that commit out
   (`git checkout --detach <sha>`) and set `FORCE_RETAG=1`.
-- Runs `./gradlew clean`, then builds signed `standardGms` (universal) and `standardFdroid`
-  (per-ABI) release APKs. The clean matters: leftover incremental output changes the dex, and
-  F-Droid's reproducible-build check then rejects the release.
+- Builds signed `standardGms` (universal) and `standardFdroid` (per-ABI) release APKs in a fresh
+  clone (in a temp dir) of the commit the tag will point at, with only `local.properties` copied
+  in (not `local.gradle.kts`, which may redirect build output). Both matter for F-Droid's reproducible-build check: leftover
+  incremental output changes the dex, and AGP writes the checkout's commit hash into the APK
+  (`META-INF/version-control-info.textproto`), so APKs built at a later HEAD never match (#508).
 - Tags the version-bump commit (HEAD with `FORCE_RETAG=1`) as `v<versionName>` and pushes the tag (lightweight, so F-Droid records the commit).
 - Creates a GitHub Release at that tag and uploads all the APKs as assets.
 
