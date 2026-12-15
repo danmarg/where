@@ -1,3 +1,5 @@
+require "tmpdir"
+
 default_platform(:android)
 
 # Signing for release builds is read from env vars by android/build.gradle.kts:
@@ -82,8 +84,8 @@ platform :android do
        "Reproducible Builds feature diffs its own build against (see the per-Build `binary:` " \
        "fields in metadata/net.af0.where.yml upstream — one per ABI). " \
        "Signing stays local — nothing here touches GitHub Actions or CI secrets. " \
-       "Run this after committing the versionName/versionCode bump (e.g. from deploy) " \
-       "so HEAD is the exact commit you want the tag to point at. Requires signing env vars " \
+       "Run this after committing the versionName/versionCode bump (e.g. from deploy); " \
+       "the APKs are built from a fresh clone of the commit the tag points at. Requires signing env vars " \
        "and an authenticated `gh` CLI."
   lane :release_github_binaries do
     # Guard against tagging HEAD with binaries built from a version bump that was
@@ -101,9 +103,9 @@ platform :android do
 
     # The tag goes on deploy's version-bump commit, the commit Play got, not on unrelated later
     # work. Later commits are allowed only if they touch nothing but ios/ (e.g. the iOS deploy's
-    # own version bump), android/fastlane/ or *.md (not Gradle inputs): the APKs are built from HEAD,
-    # so its Android build inputs must be the bump commit's, or F-Droid's rebuild of the tag won't
-    # match them. FORCE_RETAG=1 skips this and tags HEAD (e.g. repairing at an older commit).
+    # own version bump), android/fastlane/ or *.md, so the tag still holds the Android code that
+    # HEAD has. The APKs are built from a fresh clone of the tagged commit itself, not from HEAD
+    # (see below). FORCE_RETAG=1 skips this and tags HEAD (e.g. repairing at an older commit).
     target = head
     unless force
       prefix = "Bump Android version to #{version_name} "
@@ -167,62 +169,81 @@ platform :android do
       sh("git", "push", "origin", "main")
     end
 
-    UI.message("Building signed release APKs for #{tag}...")
     # F-Droid rebuilds the tag from a fresh checkout and requires our APKs to match byte for
-    # byte. Incremental build output left over in this checkout changes R8's input and so the
-    # dex (v2026.10.09.1 and .10.14.2 failed verification this way); a clean build matches.
-    gradle(project_dir: "../", task: "clean")
-    gradle(project_dir: "../", task: ":android:assembleStandardGmsRelease", properties: { "enableAbiSplits" => "true" })
-    gradle(project_dir: "../", task: ":android:assembleStandardFdroidRelease", properties: { "enableAbiSplits" => "true" })
+    # byte, so build the same way: a fresh clone with the tagged commit checked out detached.
+    # - The commit itself is a build input: AGP writes the checkout's git HEAD revision into
+    #   META-INF/version-control-info.textproto, so APKs built at HEAD (even with identical
+    #   sources) don't match a rebuild of the bump commit (v2026.12.13.5 failed this way, #508).
+    # - Incremental build output left over in this checkout changes R8's input and so the dex
+    #   (v2026.10.09.1 and .10.14.2 failed verification this way).
+    # A clone rather than `git worktree add`: a worktree's .git is a file, not a directory, and
+    # AGP may not find the revision there. --shared borrows this repo's objects, so it's fast.
+    # Only the gitignored local config is copied in (SDK path, MAPS_API_KEY, local.gradle.kts).
+    repo_root = `git rev-parse --show-toplevel`.strip
+    build_dir = Dir.mktmpdir("where-release-")
+    begin
+      src = File.join(build_dir, "src")
+      sh("git", "clone", "--quiet", "--shared", "--no-checkout", repo_root, src)
+      sh("git", "-C", src, "checkout", "--quiet", "--detach", target)
+      ["local.properties", "local.gradle.kts"].each do |f|
+        FileUtils.cp(File.join(repo_root, f), File.join(src, f)) if File.exist?(File.join(repo_root, f))
+      end
 
-    # Tag after a successful build so it always points to the commit whose source
-    # was actually compiled (not a pre-build HEAD that may lack a version bump).
-    # Lightweight (no -a/-m): an annotated tag's SHA-1 is the tag OBJECT, distinct from the
-    # commit it points to. F-Droid's Tags-based autoupdate (metadata/net.af0.where.yml)
-    # recorded that tag-object hash verbatim as the build "commit" instead of peeling it,
-    # producing a real (if harmless) provenance mismatch against what actually got built.
-    # A lightweight tag's SHA-1 IS the commit hash, so there's nothing to peel.
-    # Tag the commit chosen above (from HEAD as captured before the build), not whatever HEAD is now.
-    UI.user_error!("HEAD moved during the build; refusing to tag.") unless `git rev-parse HEAD`.strip == head
-    sh("git", "tag", "-f", tag, target)
-    if remote_tag.nil?
-      UI.message("Pushing new tag #{tag}...")
-      sh("git", "push", "origin", "refs/tags/#{tag}")
-    elsif annotated && force
-      UI.important("FORCE_RETAG: replacing annotated #{tag} with a lightweight tag at #{target[0, 8]}.")
-      sh("git", "push", "--force", "origin", "refs/tags/#{tag}")
-    elsif remote_tag != target
-      UI.important("FORCE_RETAG: moving #{tag} from #{remote_tag[0, 8]} to #{target[0, 8]}.")
-      sh("git", "push", "--force", "origin", "refs/tags/#{tag}")
+      UI.message("Building signed release APKs for #{tag} from a fresh clone at #{target[0, 8]}...")
+      gradle(project_dir: src, task: ":android:assembleStandardGmsRelease", properties: { "enableAbiSplits" => "true" })
+      gradle(project_dir: src, task: ":android:assembleStandardFdroidRelease", properties: { "enableAbiSplits" => "true" })
+
+      # Tag after a successful build so it always points to the commit whose source
+      # was actually compiled (not a pre-build HEAD that may lack a version bump).
+      # Lightweight (no -a/-m): an annotated tag's SHA-1 is the tag OBJECT, distinct from the
+      # commit it points to. F-Droid's Tags-based autoupdate (metadata/net.af0.where.yml)
+      # recorded that tag-object hash verbatim as the build "commit" instead of peeling it,
+      # producing a real (if harmless) provenance mismatch against what actually got built.
+      # A lightweight tag's SHA-1 IS the commit hash, so there's nothing to peel.
+      # Tag the commit chosen above (from HEAD as captured before the build), not whatever HEAD is now.
+      UI.user_error!("HEAD moved during the build; refusing to tag.") unless `git rev-parse HEAD`.strip == head
+      sh("git", "tag", "-f", tag, target)
+      if remote_tag.nil?
+        UI.message("Pushing new tag #{tag}...")
+        sh("git", "push", "origin", "refs/tags/#{tag}")
+      elsif annotated && force
+        UI.important("FORCE_RETAG: replacing annotated #{tag} with a lightweight tag at #{target[0, 8]}.")
+        sh("git", "push", "--force", "origin", "refs/tags/#{tag}")
+      elsif remote_tag != target
+        UI.important("FORCE_RETAG: moving #{tag} from #{remote_tag[0, 8]} to #{target[0, 8]}.")
+        sh("git", "push", "--force", "origin", "refs/tags/#{tag}")
+      end
+
+      # GMS: Play Store delivery goes through the AAB (bundleStandardGmsRelease, elsewhere); the
+      # only APK we publish here is the universal one, purely as a GitHub reference artifact.
+      gms_apk = Dir[File.join(src, "android/build/outputs/apk/standardGms/release/*-universal-release.apk")].first
+      UI.user_error!("standardGms universal release APK not found — did signing env vars fail?") unless gms_apk
+
+      # F-Droid: one signed APK per ABI (skip the universal one — F-Droid's Reproducible Builds
+      # diffs per-ABI split APKs, matched by versionCode, not a universal APK).
+      fdroid_apks = Dir[File.join(src, "android/build/outputs/apk/standardFdroid/release/*-release.apk")]
+        .reject { |apk| apk.include?("-universal-") }
+      UI.user_error!("No standardFdroid per-ABI release APKs found — did signing env vars fail?") if fdroid_apks.empty?
+
+      all_apks = [gms_apk] + fdroid_apks
+      # Without signing env vars, assembleRelease still succeeds (by design, so CI/F-Droid can
+      # build unsigned) but names the output *-unsigned.apk. Refuse to publish that as the
+      # reproducible-build reference binary.
+      all_apks.each do |apk|
+        UI.user_error!("#{apk} is unsigned — check KEYSTORE_FILE/KEYSTORE_PASSWORD/KEY_PASSWORD") if apk.include?("-unsigned")
+      end
+
+      unless system("gh", "release", "view", tag, "-R", repo, out: File::NULL, err: File::NULL)
+        sh("gh", "release", "create", tag, "--title", tag, "--notes", "Release #{version_name}", "-R", repo)
+      end
+      all_apks.each do |apk|
+        sh("gh", "release", "upload", tag, apk, "--clobber", "-R", repo)
+      end
+
+      UI.success("Uploaded signed standardGms (universal) + standardFdroid (#{fdroid_apks.size} ABIs) APKs to GitHub release #{tag}")
+    ensure
+      FileUtils.rm_rf(build_dir)
     end
-
-    # GMS: Play Store delivery goes through the AAB (bundleStandardGmsRelease, elsewhere); the
-    # only APK we publish here is the universal one, purely as a GitHub reference artifact.
-    gms_apk = Dir[File.expand_path("../build/outputs/apk/standardGms/release/*-universal-release.apk", __dir__)].first
-    UI.user_error!("standardGms universal release APK not found — did signing env vars fail?") unless gms_apk
-
-    # F-Droid: one signed APK per ABI (skip the universal one — F-Droid's Reproducible Builds
-    # diffs per-ABI split APKs, matched by versionCode, not a universal APK).
-    fdroid_apks = Dir[File.expand_path("../build/outputs/apk/standardFdroid/release/*-release.apk", __dir__)]
-      .reject { |apk| apk.include?("-universal-") }
-    UI.user_error!("No standardFdroid per-ABI release APKs found — did signing env vars fail?") if fdroid_apks.empty?
-
-    all_apks = [gms_apk] + fdroid_apks
-    # Without signing env vars, assembleRelease still succeeds (by design, so CI/F-Droid can
-    # build unsigned) but names the output *-unsigned.apk. Refuse to publish that as the
-    # reproducible-build reference binary.
-    all_apks.each do |apk|
-      UI.user_error!("#{apk} is unsigned — check KEYSTORE_FILE/KEYSTORE_PASSWORD/KEY_PASSWORD") if apk.include?("-unsigned")
-    end
-
-    unless system("gh", "release", "view", tag, "-R", repo, out: File::NULL, err: File::NULL)
-      sh("gh", "release", "create", tag, "--title", tag, "--notes", "Release #{version_name}", "-R", repo)
-    end
-    all_apks.each do |apk|
-      sh("gh", "release", "upload", tag, apk, "--clobber", "-R", repo)
-    end
-
-    UI.success("Uploaded signed standardGms (universal) + standardFdroid (#{fdroid_apks.size} ABIs) APKs to GitHub release #{tag}")
   end
 
   desc "Promote the internal version to closed testing (alpha)"
