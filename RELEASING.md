@@ -73,8 +73,8 @@ with a clean tree. It:
   re-uploads. To repair a release at its original commit, check that commit out
   (`git checkout --detach <sha>`) and set `FORCE_RETAG=1`.
 - Builds signed `standardGms` (universal) and `standardFdroid` (per-ABI) release APKs in a fresh
-  clone (in a temp dir) of the commit the tag will point at, with `local.properties` and
-  `local.gradle.kts` copied in. Both matter for F-Droid's reproducible-build check: leftover
+  clone (in a temp dir) of the commit the tag will point at, with only `local.properties` copied
+  in (not `local.gradle.kts`, which may redirect build output). Both matter for F-Droid's reproducible-build check: leftover
   incremental output changes the dex, and AGP writes the checkout's commit hash into the APK
   (`META-INF/version-control-info.textproto`), so APKs built at a later HEAD never match (#508).
 - Tags the version-bump commit (HEAD with `FORCE_RETAG=1`) as `v<versionName>` and pushes the tag (lightweight, so F-Droid records the commit).

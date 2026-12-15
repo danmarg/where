@@ -178,18 +178,23 @@ platform :android do
     #   (v2026.10.09.1 and .10.14.2 failed verification this way).
     # A clone rather than `git worktree add`: a worktree's .git is a file, not a directory, and
     # AGP may not find the revision there. --shared borrows this repo's objects, so it's fast.
-    # Only the gitignored local config is copied in (SDK path, MAPS_API_KEY, local.gradle.kts).
+    # Only local.properties (SDK path, MAPS_API_KEY) is copied in. local.gradle.kts is not: it
+    # may point build output or caches outside the checkout (CLAUDE.md), which would bring back
+    # stale incremental output and move the APKs away from the paths read below. F-Droid builds
+    # without it too.
     repo_root = `git rev-parse --show-toplevel`.strip
     build_dir = Dir.mktmpdir("where-release-")
     begin
       src = File.join(build_dir, "src")
       sh("git", "clone", "--quiet", "--shared", "--no-checkout", repo_root, src)
       sh("git", "-C", src, "checkout", "--quiet", "--detach", target)
-      ["local.properties", "local.gradle.kts"].each do |f|
-        FileUtils.cp(File.join(repo_root, f), File.join(src, f)) if File.exist?(File.join(repo_root, f))
-      end
+      local_props = File.join(repo_root, "local.properties")
+      FileUtils.cp(local_props, File.join(src, "local.properties")) if File.exist?(local_props)
 
       UI.message("Building signed release APKs for #{tag} from a fresh clone at #{target[0, 8]}...")
+      # A no-op in a fresh clone, unless something outside it (an init script, say) redirects
+      # build output to a shared directory: then it clears what another build left there.
+      gradle(project_dir: src, task: "clean")
       gradle(project_dir: src, task: ":android:assembleStandardGmsRelease", properties: { "enableAbiSplits" => "true" })
       gradle(project_dir: src, task: ":android:assembleStandardFdroidRelease", properties: { "enableAbiSplits" => "true" })
 
