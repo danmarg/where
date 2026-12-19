@@ -36,11 +36,12 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
 
+      # No Gradle cache: this builds an arbitrary ref in the default branch's context, so it must
+      # not write caches that main's jobs restore (cache poisoning).
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 21
-          cache: gradle
 
       - name: Install tools
         run: |
