@@ -1,0 +1,132 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PreferenceSpecifiers</key>
+	<array>
+		<dict>
+			<key>FooterText</key>
+			<string>Copyright © 2013–2024 Frank Denis
+ISC License</string>
+			<key>Title</key>
+			<string>libsodium</string>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+		</dict>
+		<dict>
+			<key>FooterText</key>
+			<string>Copyright © 2020 Ugljesa Jovanovic
+Apache License 2.0</string>
+			<key>Title</key>
+			<string>multiplatform-crypto-libsodium-bindings</string>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+		</dict>
+		<dict>
+			<key>FooterText</key>
+			<string>Copyright © 2010–2024 JetBrains s.r.o. and Kotlin Programming Language contributors
+Apache License 2.0</string>
+			<key>Title</key>
+			<string>Kotlin standard library</string>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+		</dict>
+		<dict>
+			<key>FooterText</key>
+			<string>Copyright © 2007-present, Stephen Colebourne &amp; Michael Nascimento Santos
+BSD 3-Clause License</string>
+			<key>Title</key>
+			<string>ThreeTen (in the Kotlin standard library's kotlin.time)</string>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+		</dict>
+		<dict>
+			<key>FooterText</key>
+			<string>Copyright © JetBrains s.r.o. and contributors
+Apache License 2.0</string>
+			<key>Title</key>
+			<string>kotlinx.coroutines, kotlinx.serialization, kotlinx-io, atomicfu</string>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+		</dict>
+		<dict>
+			<key>FooterText</key>
+			<string>Copyright © JetBrains s.r.o.
+Apache License 2.0</string>
+			<key>Title</key>
+			<string>Ktor</string>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+		</dict>
+		<dict>
+			<key>FooterText</key>
+			<string>Copyright © 2016 Square, Inc.
+Apache License 2.0</string>
+			<key>Title</key>
+			<string>SQLDelight</string>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+		</dict>
+		<dict>
+			<key>FooterText</key>
+			<string>Copyright © Touchlab
+Apache License 2.0</string>
+			<key>Title</key>
+			<string>SQLiter, Stately</string>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+		</dict>
+		<dict>
+			<key>FooterText</key>
+			<string>Copyright © 2019 IceRock Development
+Apache License 2.0</string>
+			<key>Title</key>
+			<string>MOKO Resources</string>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+		</dict>
+		<dict>
+			<key>Title</key>
+			<string>License Texts</string>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+		</dict>
+		<dict>
+			<key>File</key>
+			<string>Apache-2.0</string>
+			<key>Title</key>
+			<string>Apache License 2.0</string>
+			<key>Type</key>
+			<string>PSChildPaneSpecifier</string>
+		</dict>
+		<dict>
+			<key>File</key>
+			<string>ISC</string>
+			<key>Title</key>
+			<string>ISC License</string>
+			<key>Type</key>
+			<string>PSChildPaneSpecifier</string>
+		</dict>
+		<dict>
+			<key>File</key>
+			<string>BSD-3-Clause</string>
+			<key>Title</key>
+			<string>BSD 3-Clause License</string>
+			<key>Type</key>
+			<string>PSChildPaneSpecifier</string>
+		</dict>
+		<dict>
+			<key>File</key>
+			<string>Notices</string>
+			<key>Title</key>
+			<string>NOTICE Files</string>
+			<key>Type</key>
+			<string>PSChildPaneSpecifier</string>
+		</dict>
+	</array>
+	<key>StringsTable</key>
+	<string>Root</string>
+	<key>Title</key>
+	<string>Open Source Licenses</string>
+</dict>
+</plist>

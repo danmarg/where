@@ -93,6 +93,7 @@
     <string name="share_indefinitely">Unbegrenzt teilen</string>
     <string name="sharing_for_remaining">Noch %s</string>
     <string name="more_options">Weitere Optionen</string>
+    <!-- iOS shows this in Settings.app: keep ios/Sources/Where/Settings.bundle/*.lproj/Root.strings in sync. -->
     <string name="open_source_licenses">Open-Source-Lizenzen</string>
     <string name="close">Schließen</string>
     <string name="discarded_sessions_title">Freunde neu koppeln</string>

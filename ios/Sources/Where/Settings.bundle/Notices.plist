@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PreferenceSpecifiers</key>
+	<array>
+		<dict>
+			<key>FooterText</key>
+			<string>Kotlin Compiler
+Copyright 2010-2024 JetBrains s.r.o and respective authors and developers</string>
+			<key>Title</key>
+			<string>Kotlin</string>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+		</dict>
+		<dict>
+			<key>FooterText</key>
+			<string>kotlinx.coroutines library.
+Copyright 2016-2025 JetBrains s.r.o and contributors</string>
+			<key>Title</key>
+			<string>kotlinx.coroutines</string>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+		</dict>
+		<dict>
+			<key>FooterText</key>
+			<string>kotlinx.serialization library.
+Copyright 2017-2019 JetBrains s.r.o and respective authors and developers</string>
+			<key>Title</key>
+			<string>kotlinx.serialization</string>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+		</dict>
+		<dict>
+			<key>FooterText</key>
+			<string>kotlinx-io library.
+Copyright 2017-2023 JetBrains s.r.o and respective authors and developers</string>
+			<key>Title</key>
+			<string>kotlinx-io</string>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+		</dict>
+		<dict>
+			<key>FooterText</key>
+			<string>kotlinx.atoimcfu library.
+Copyright 2017 JetBrains s.r.o and respective authors and developers</string>
+			<key>Title</key>
+			<string>atomicfu</string>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+		</dict>
+	</array>
+	<key>StringsTable</key>
+	<string>Root</string>
+	<key>Title</key>
+	<string>NOTICE Files</string>
+</dict>
+</plist>
