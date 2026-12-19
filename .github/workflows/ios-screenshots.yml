@@ -2,15 +2,12 @@ name: iOS screenshots
 
 # On demand: build a branch's iOS app for the simulator, run a Maestro flow that takes
 # screenshots (e2e/flows/ios-shots/), and upload them as the "ios-screenshots" artifact. For
-# looking at iOS UI changes without a Mac. The flow is read from the ref being built.
-#   gh workflow run ios-screenshots.yml -f ref=<branch> -f flow=ios-shots/licenses.yaml
+# looking at iOS UI changes without a Mac. Run it on the branch to build (it must contain this
+# file), which also keeps its caches out of main's (they're scoped to that branch):
+#   gh workflow run ios-screenshots.yml --ref <branch> -f flow=ios-shots/licenses.yaml
 on:
   workflow_dispatch:
     inputs:
-      ref:
-        description: "Branch, tag or commit to build"
-        required: true
-        default: main
       flow:
         description: "Maestro flow, relative to e2e/flows/"
         required: true
@@ -33,15 +30,12 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.ref }}
 
-      # No Gradle cache: this builds an arbitrary ref in the default branch's context, so it must
-      # not write caches that main's jobs restore (cache poisoning).
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 21
+          cache: gradle
 
       - name: Install tools
         run: |

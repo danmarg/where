@@ -159,10 +159,10 @@ everything that doesn't need the app to see a fix (not its own sends, Doze or re
 last; like the other nightlies, skipped when main hasn't changed since the last scheduled run, via `nightly-gate.yml`), on PRs touching the apps, and on demand (`gh workflow run app-e2e.yml -f which=android`,
 optionally `-f base_ref=<tag>`). UI steps are Maestro flows in `e2e/flows/`.
 
-Without a Mac, `gh workflow run ios-screenshots.yml -f ref=<branch> -f flow=ios-shots/<flow>.yaml`
+Without a Mac, `gh workflow run ios-screenshots.yml --ref <branch> -f flow=ios-shots/<flow>.yaml`
 runs `e2e/ios-screenshots.sh` on a GitHub macOS runner (~20 min) and uploads the screenshots as
-the `ios-screenshots` artifact (`gh run download <id> -n ios-screenshots`). The flow is read from
-the ref being built; screenshot flows live in `e2e/flows/ios-shots/`.
+the `ios-screenshots` artifact (`gh run download <id> -n ios-screenshots`). It builds the branch
+it runs on (which must contain the workflow); screenshot flows live in `e2e/flows/ios-shots/`.
 
 The E2EE crypto library tests live in `shared/src/commonTest/kotlin/net/af0/where/e2ee/`
 and run on the JVM target via `:shared:jvmTest` and on the iOS simulator via
