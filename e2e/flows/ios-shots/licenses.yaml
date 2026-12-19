@@ -1,0 +1,76 @@
+# Screenshots of the Friends sheet's licenses link and the licenses pages in Settings.app
+# (Settings.bundle). See e2e/ios-screenshots.sh.
+appId: net.af0.WhereApp
+---
+- launchApp
+- runFlow: open-friends-sheet.yaml
+- scrollUntilVisible:
+    element: "Open Source Licenses"
+    direction: DOWN
+    timeout: 10000
+- takeScreenshot: 01-friends-sheet
+- tapOn: "Open Source Licenses"
+# The link opens Where's page in Settings.app. Settings' first launch on a fresh simulator is
+# slow, and it can come up on its root page instead: then go Apps > Where.
+- extendedWaitUntil:
+    visible: "Where Settings"
+    timeout: 30000
+    optional: true
+- takeScreenshot: 02-after-link
+- runFlow:
+    when:
+      visible: "Apple Account"
+    commands:
+      - scrollUntilVisible:
+          element: "Apps"
+          direction: DOWN
+          timeout: 20000
+      - tapOn: "Apps"
+      - scrollUntilVisible:
+          element: "Where"
+          direction: DOWN
+          timeout: 20000
+      - tapOn: "Where"
+- scrollUntilVisible:
+    element: "Open Source Licenses"
+    direction: DOWN
+    timeout: 15000
+- takeScreenshot: 03-settings-where
+- tapOn: "Open Source Licenses"
+- extendedWaitUntil:
+    visible: "(?i)libsodium"
+    timeout: 15000
+- takeScreenshot: 04-licenses-top
+- scrollUntilVisible:
+    element: "NOTICE Files"
+    direction: DOWN
+    timeout: 15000
+- takeScreenshot: 05-licenses-bottom
+# Each license page, then Settings' own back button (top left, under the status bar; the
+# status bar's "◀ Where" would return to the app).
+- tapOn: "Apache License 2.0"
+- extendedWaitUntil:
+    visible: "(?s).*TERMS AND CONDITIONS.*"
+    timeout: 10000
+- takeScreenshot: 06-apache
+- tapOn:
+    point: "9%,9.6%"
+- tapOn: "ISC License"
+- extendedWaitUntil:
+    visible: "(?s).*Permission to use.*"
+    timeout: 10000
+- takeScreenshot: 07-isc
+- tapOn:
+    point: "9%,9.6%"
+- tapOn: "BSD 3-Clause License"
+- extendedWaitUntil:
+    visible: "(?s).*Redistribution and use.*"
+    timeout: 10000
+- takeScreenshot: 08-bsd
+- tapOn:
+    point: "9%,9.6%"
+- tapOn: "NOTICE Files"
+- extendedWaitUntil:
+    visible: "(?i)kotlinx-io"
+    timeout: 10000
+- takeScreenshot: 09-notices
