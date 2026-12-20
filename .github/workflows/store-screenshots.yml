@@ -100,12 +100,12 @@ jobs:
       fail-fast: false
       matrix:
         flavor: [fdroid, gms]
-        # No tablet yet: Play wants 16:9 tablet screenshots, the Pixel Tablet emulator is 16:10,
-        # and it keeps a taskbar of app icons on screen.
-        screen: [phone]
+        screen: [phone, tablet]
         include:
-          # pixel_2 is 1080x1920: Play wants 9:16 phone screenshots (no more than 2:1).
-          - { screen: phone, profile: pixel_2 }
+          # Play wants 9:16 phone screenshots (no more than 2:1): pixel_2 is 1080x1920.
+          - { screen: phone, profile: pixel_2, skin: "" }
+          # And 16:9 tablet ones: the Pixel Tablet is 2560x1600, so it gets a 2560x1440 screen.
+          - { screen: tablet, profile: pixel_tablet, skin: "-skin 2560x1440" }
     name: android (${{ matrix.flavor }}, ${{ matrix.screen }})
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -170,7 +170,7 @@ jobs:
           arch: x86_64
           profile: ${{ matrix.profile }}
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          emulator-options: -no-window -gpu ${{ matrix.gpu || 'swiftshader_indirect' }} -no-snapshot -noaudio -no-boot-anim ${{ matrix.skin }}
           script: e2e/android-store-screenshots.sh "$RUNNER_TEMP/raw"
 
       # gms is the Play build (fastlane supply's layout), fdroid the F-Droid one (Triple-T's,

@@ -102,6 +102,14 @@ adb shell cmd location providers set-test-provider-enabled gps true
 adb shell cmd location providers set-test-provider-enabled network true
 set_location 37.3894 -122.0819
 
+# Gesture navigation, as on current phones. On a tablet it also hides the taskbar in apps (with
+# 3-button navigation it stays on screen, app icons and all).
+adb shell cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural ||
+  echo "couldn't switch to gesture navigation" >&2
+sleep 5
+echo "navigation_mode: $(adb shell settings get secure navigation_mode | tr -d '\r') (2 = gestures)"
+echo "screen: $(adb shell wm size | tr -d '\r')"
+
 adb install "$APK" >/dev/null
 for p in ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION ACCESS_BACKGROUND_LOCATION POST_NOTIFICATIONS; do
   adb shell pm grant "$PKG" "android.permission.$p" 2>/dev/null || true
