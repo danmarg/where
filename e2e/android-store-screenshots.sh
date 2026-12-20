@@ -102,13 +102,22 @@ adb shell cmd location providers set-test-provider-enabled gps true
 adb shell cmd location providers set-test-provider-enabled network true
 set_location 37.3894 -122.0819
 
-# Gesture navigation, as on current phones. On a tablet it also hides the taskbar in apps (with
-# 3-button navigation it stays on screen, app icons and all).
+# Gesture navigation, as on current phones.
 adb shell cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural ||
   echo "couldn't switch to gesture navigation" >&2
+# A tablet (600dp+ wide) keeps the launcher's taskbar, app icons and all, on screen over apps
+# even then; without a launcher there's none.
+size=$(adb shell wm size | tr -d '\r' | awk '{print $NF}')
+dpi=$(adb shell wm density | tr -d '\r' | awk '{print $NF}')
+echo "screen: $size at ${dpi}dpi"
+w=${size%x*} h=${size#*x}
+if [ $(((w < h ? w : h) * 160 / dpi)) -ge 600 ]; then
+  launcher=$(adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN \
+    -c android.intent.category.HOME | tr -d '\r' | tail -1)
+  echo "tablet: disabling the launcher (${launcher%%/*}) to hide its taskbar"
+  adb shell pm disable-user --user 0 "${launcher%%/*}" >/dev/null || echo "couldn't disable the launcher" >&2
+fi
 sleep 5
-echo "navigation_mode: $(adb shell settings get secure navigation_mode | tr -d '\r') (2 = gestures)"
-echo "screen: $(adb shell wm size | tr -d '\r')"
 
 adb install "$APK" >/dev/null
 for p in ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION ACCESS_BACKGROUND_LOCATION POST_NOTIFICATIONS; do
@@ -141,6 +150,9 @@ maestro_flow store/android-friends.yaml
 cli bob send 46.948 7.447 --force | grep -q successfully || fail "CLI send failed"
 retry 60 app_has_lat 46.948 || fail "the app never received Bob's second location"
 shot 4-friends
+# Once more, so the label of the selected pin says just now.
+cli bob send 46.949 7.447 --force | grep -q successfully || fail "CLI send failed"
+retry 60 app_has_lat 46.949 || fail "the app never received Bob's third location"
 maestro_flow store/android-zoom.yaml
 shot 1-map 8
 

@@ -170,7 +170,9 @@ jobs:
           arch: x86_64
           profile: ${{ matrix.profile }}
           disable-animations: true
-          emulator-options: -no-window -gpu ${{ matrix.gpu || 'swiftshader_indirect' }} -no-snapshot -noaudio -no-boot-anim ${{ matrix.skin }}
+          # swangle (ANGLE on SwiftShader): with swiftshader_indirect or guest, MapLibre draws the
+          # map but no markers (friends' pins, the user's own dot).
+          emulator-options: -no-window -gpu swangle_indirect -no-snapshot -noaudio -no-boot-anim ${{ matrix.skin }}
           script: e2e/android-store-screenshots.sh "$RUNNER_TEMP/raw"
 
       # gms is the Play build (fastlane supply's layout), fdroid the F-Droid one (Triple-T's,
