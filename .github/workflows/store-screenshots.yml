@@ -1,7 +1,7 @@
 name: Store screenshots
 
 # On demand: the App Store, Google Play and F-Droid listing screenshots of a branch's apps (iPhone,
-# iPad, Android phone and tablet; e2e/*-store-screenshots.sh), uploaded as the "store-screenshots"
+# iPad, Android phone; e2e/*-store-screenshots.sh), uploaded as the "store-screenshots"
 # artifact, laid out at the repo paths fastlane and F-Droid read. Run it on the branch to build
 # (it must contain this file), then put the result in place and commit it:
 #   gh workflow run store-screenshots.yml --ref <branch>
@@ -100,11 +100,12 @@ jobs:
       fail-fast: false
       matrix:
         flavor: [fdroid, gms]
-        screen: [phone, tablet]
+        # No tablet yet: Play wants 16:9 tablet screenshots, the Pixel Tablet emulator is 16:10,
+        # and it keeps a taskbar of app icons on screen.
+        screen: [phone]
         include:
           # pixel_2 is 1080x1920: Play wants 9:16 phone screenshots (no more than 2:1).
           - { screen: phone, profile: pixel_2 }
-          - { screen: tablet, profile: pixel_tablet }
     name: android (${{ matrix.flavor }}, ${{ matrix.screen }})
     runs-on: ubuntu-latest
     timeout-minutes: 60

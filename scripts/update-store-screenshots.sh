@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Puts a "Store screenshots" workflow run's screenshots in place, at the paths fastlane (App
-# Store, Google Play) and F-Droid read. Each set the run has (e.g. iPad, or F-Droid tablet)
+# Store, Google Play) and F-Droid read. Each set the run has (e.g. iPad, or F-Droid phone)
 # replaces that set; one it doesn't have, from a job that failed, is left as it is. Review and
 # commit the result; fastlane's upload_screenshots lanes then send them to the stores (see
 # RELEASING.md), and F-Droid picks them up from the repo.

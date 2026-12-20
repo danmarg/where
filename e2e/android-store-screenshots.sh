@@ -40,7 +40,9 @@ mkdir -p "$OUT"
 
 if [ ! -f "$APK" ]; then
   log "Building the Android app ($FLAVOR)"
-  (cd "$ROOT" && ./gradlew :android:assembleStandard${FLAVOR_CAP}Debug --quiet)
+  # Once more after a pause if it fails: Maven Central sometimes rate-limits CI (HTTP 429).
+  (cd "$ROOT" && { ./gradlew :android:assembleStandard${FLAVOR_CAP}Debug --quiet ||
+    { sleep 60; ./gradlew :android:assembleStandard${FLAVOR_CAP}Debug --quiet; }; })
   cp "$(ls "$ROOT"/android/build/outputs/apk/standard${FLAVOR_CAP}/debug/*"$ABI"*.apk | head -1)" "$APK"
 fi
 if [ -n "$E2E_BUILD_ONLY" ]; then
@@ -69,8 +71,19 @@ set_location() {
 
 demo() { adb shell am broadcast -a com.android.systemui.demo -e command "$@" >/dev/null; }
 
+# A clean status bar (demo mode). Set before each screenshot: it doesn't always stick.
+clean_status_bar() {
+  demo enter
+  demo clock -e hhmm 0941
+  demo battery -e level 100 -e plugged false
+  demo network -e wifi show -e level 4
+  demo network -e mobile show -e datatype none -e level 4
+  demo notifications -e visible false
+}
+
 # shot <name> [<seconds to settle>]
 shot() {
+  clean_status_bar
   sleep "${2:-2}"
   adb exec-out screencap -p > "$OUT/$1.png"
   echo "✓ $1"
@@ -96,14 +109,7 @@ done
 # As a user who accepted the app's battery prompt (which otherwise covers the screen on launch).
 adb shell dumpsys deviceidle whitelist "+$PKG" >/dev/null
 
-# A clean status bar.
 adb shell settings put global sysui_demo_allowed 1
-demo enter
-demo clock -e hhmm 0941
-demo battery -e level 100 -e plugged false
-demo network -e wifi show -e level 4
-demo network -e mobile show -e datatype none -e level 4
-demo notifications -e visible false
 
 log "Invite"
 maestro_flow store/android-invite.yaml
@@ -120,9 +126,12 @@ maestro_flow store/android-save-friend.yaml
 retry 60 friend_count_is 1 || fail "the app did not complete pairing"
 
 log "Friends and map"
-cli bob send 46.948 7.447 --force | grep -q successfully || fail "CLI send failed"
-retry 60 app_has_lat 46.948 || fail "the app never received Bob's location"
+cli bob send 46.947 7.447 --force | grep -q successfully || fail "CLI send failed"
+retry 60 app_has_lat 46.947 || fail "the app never received Bob's location"
 maestro_flow store/android-friends.yaml
+# Again with the list open, so it says Bob was seen just now.
+cli bob send 46.948 7.447 --force | grep -q successfully || fail "CLI send failed"
+retry 60 app_has_lat 46.948 || fail "the app never received Bob's second location"
 shot 4-friends
 maestro_flow store/android-zoom.yaml
 shot 1-map 8

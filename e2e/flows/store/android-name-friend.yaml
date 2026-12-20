@@ -5,4 +5,5 @@ appId: net.af0.where
 - extendedWaitUntil:
     visible: "Name this contact"
     timeout: 90000
+# (Its name field takes focus, so the keyboard is up. hideKeyboard would close the dialog too.)
 - waitForAnimationToEnd

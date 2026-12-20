@@ -27,7 +27,7 @@ Android/F-Droid. iOS listing text (name, subtitle, keywords, screenshots, etc.) 
 manually in App Store Connect — `ios/fastlane/metadata/en-US/` only has `release_notes.txt`, and
 `release` only uploads whichever files exist there, so nothing else gets touched.
 
-Store screenshots (App Store iPhone and iPad, Play and F-Droid phone and tablet) are generated
+Store screenshots (App Store iPhone and iPad, Play and F-Droid phone) are generated
 from the apps rather than taken by hand, when the UI they show has changed:
 
 ```

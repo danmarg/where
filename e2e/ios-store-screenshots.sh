@@ -48,7 +48,8 @@ start_server
 
 SIM=$(ios_create_sim where-store "${DEVICE:-iPhone 17 Pro Max}")
 export MAESTRO_DEVICE=$SIM
-# The status bar of Apple's own screenshots.
+# The status bar of Apple's own screenshots. (An iPad's also shows the date, today's: simctl
+# rejected every ISO 8601 date tried for a fixed one.)
 xcrun simctl status_bar "$SIM" override --time 9:41 --dataNetwork wifi --wifiMode active --wifiBars 3 \
   --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100
 xcrun simctl location "$SIM" set 37.3894,-122.0819
@@ -70,9 +71,12 @@ maestro_flow store/ios-save-friend.yaml
 retry 60 friend_count_is 1 || fail "the app did not complete pairing"
 
 log "Friends and map"
-cli bob send 46.948 7.447 --force | grep -q successfully || fail "CLI send failed"
-retry 60 app_has_lat 46.948 || fail "the app never received Bob's location"
+cli bob send 46.947 7.447 --force | grep -q successfully || fail "CLI send failed"
+retry 60 app_has_lat 46.947 || fail "the app never received Bob's location"
 maestro_flow store/ios-friends.yaml
+# Again with the list open, so it says Bob was seen just now.
+cli bob send 46.948 7.447 --force | grep -q successfully || fail "CLI send failed"
+retry 60 app_has_lat 46.948 || fail "the app never received Bob's second location"
 shot 4-friends
 maestro_flow store/ios-zoom.yaml
 shot 1-map 8

@@ -7,13 +7,22 @@ appId: net.af0.where
     text: "[0-9]+"
     rightOf: "You"
 - extendedWaitUntil:
-    visible: "Invite"
+    visible: " ?Invite"
     timeout: 10000
-- tapOn: "Invite"
+# The button's text is " Invite" (a space after its icon).
+- tapOn: " ?Invite"
 - extendedWaitUntil:
-    visible: "Share Link"
+    visible: "Invite a Friend"
     timeout: 30000
 - tapOn: "Your Name"
 - inputText: "Alice"
 - hideKeyboard
 - waitForAnimationToEnd
+# It opens half expanded, with the QR code and buttons cut off.
+- swipe:
+    start: 50%, 80%
+    end: 50%, 10%
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: "Share Link"
+    timeout: 10000

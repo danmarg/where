@@ -1,9 +1,8 @@
-# The CLI joined the invite: the app asks to name the new friend.
+# The CLI joined the invite: the app asks to name the new friend, pre-filled with the name the
+# CLI suggested ("Bob").
 appId: net.af0.WhereApp
 ---
 - extendedWaitUntil:
     visible: "Name this contact"
     timeout: 90000
-- tapOn: "Friend's Name"
-- inputText: "Bob"
 - waitForAnimationToEnd

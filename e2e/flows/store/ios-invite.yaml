@@ -13,6 +13,5 @@ appId: net.af0.WhereApp
     timeout: 30000
 - tapOn: "Your Name"
 - inputText: "Alice"
-# Tapping the title dismisses the keyboard.
-- tapOn: "Invite a Friend"
+- pressKey: Enter # closes the keyboard
 - waitForAnimationToEnd
