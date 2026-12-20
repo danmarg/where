@@ -40,9 +40,14 @@ mkdir -p "$OUT"
 
 if [ ! -f "$APK" ]; then
   log "Building the Android app ($FLAVOR)"
-  # Once more after a pause if it fails: Maven Central sometimes rate-limits CI (HTTP 429).
-  (cd "$ROOT" && { ./gradlew :android:assembleStandard${FLAVOR_CAP}Debug --quiet ||
-    { sleep 60; ./gradlew :android:assembleStandard${FLAVOR_CAP}Debug --quiet; }; })
+  # Retried after a pause: Maven Central sometimes rate-limits CI (HTTP 429), more so with several
+  # of these jobs starting at once.
+  for wait in 60 180 0; do
+    (cd "$ROOT" && ./gradlew :android:assembleStandard${FLAVOR_CAP}Debug --quiet) && break
+    [ "$wait" = 0 ] && fail "the build failed"
+    echo "build failed; retrying in ${wait}s" >&2
+    sleep "$wait"
+  done
   cp "$(ls "$ROOT"/android/build/outputs/apk/standard${FLAVOR_CAP}/debug/*"$ABI"*.apk | head -1)" "$APK"
 fi
 if [ -n "$E2E_BUILD_ONLY" ]; then
