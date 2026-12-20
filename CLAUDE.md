@@ -143,6 +143,8 @@ The `/Volumes/Ext` external drive is used on the dev machine for all large cache
 e2e/ios-upgrade-test.sh     # last release's iOS app → this checkout's, on a fresh simulator (macOS, Maestro)
 e2e/android-upgrade-test.sh # same for Android, on a booted google_apis emulator (Maestro)
 e2e/ios-screenshots.sh ios-shots/licenses.yaml /tmp/shots   # iOS simulator screenshots from a Maestro flow
+e2e/ios-store-screenshots.sh /tmp/shots       # the App Store listing's screenshots (DEVICE=iPad... for iPad)
+e2e/android-store-screenshots.sh /tmp/shots   # the same for Play/F-Droid, on a booted emulator (FLAVOR=gms|fdroid)
 ```
 
 The app upgrade tests (`.github/workflows/app-e2e.yml`) build the last `v*` release and this
@@ -163,6 +165,8 @@ Without a Mac, `gh workflow run ios-screenshots.yml --ref <branch> -f flow=ios-s
 runs `e2e/ios-screenshots.sh` on a GitHub macOS runner (~20 min) and uploads the screenshots as
 the `ios-screenshots` artifact (`gh run download <id> -n ios-screenshots`). It builds the branch
 it runs on (which must contain the workflow); screenshot flows live in `e2e/flows/ios-shots/`.
+The store listings' screenshots come from `store-screenshots.yml` the same way (all four stores'
+sets, from the apps paired with the CLI; flows in `e2e/flows/store/`); see RELEASING.md.
 
 The E2EE crypto library tests live in `shared/src/commonTest/kotlin/net/af0/where/e2ee/`
 and run on the JVM target via `:shared:jvmTest` and on the iOS simulator via

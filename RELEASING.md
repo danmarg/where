@@ -27,6 +27,22 @@ Android/F-Droid. iOS listing text (name, subtitle, keywords, screenshots, etc.) 
 manually in App Store Connect — `ios/fastlane/metadata/en-US/` only has `release_notes.txt`, and
 `release` only uploads whichever files exist there, so nothing else gets touched.
 
+Store screenshots (App Store iPhone and iPad, Play and F-Droid phone and tablet) are generated
+from the apps rather than taken by hand, when the UI they show has changed:
+
+```
+gh workflow run store-screenshots.yml --ref <branch>   # ~45 min; on main, or a branch to try one
+scripts/update-store-screenshots.sh <run id>          # puts them in place; review and commit
+```
+
+F-Droid reads its set (`android/src/fdroid/play/listings/en-US/graphics/`) from the repo with its
+next build. The others go up with their own lanes, not with `release`/`deploy`:
+`cd ios && fastlane ios upload_screenshots` once `release` has created the version being
+prepared for submission (it replaces that version's screenshots), and
+`cd android && fastlane android upload_screenshots` (replaces the Play listing's). The Play set
+comes from the gms build, whose map needs a `MAPS_API_KEY` repository secret that works for
+debug-signed builds; without one, its map has no tiles.
+
 ## 2. Android: Google Play
 
 ```

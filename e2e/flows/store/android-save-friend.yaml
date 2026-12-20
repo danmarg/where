@@ -1,0 +1,6 @@
+appId: net.af0.where
+---
+- tapOn: "Save"
+- extendedWaitUntil:
+    notVisible: "Name this contact"
+    timeout: 10000

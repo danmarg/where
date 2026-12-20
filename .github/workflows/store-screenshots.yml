@@ -1,0 +1,218 @@
+name: Store screenshots
+
+# On demand: the App Store, Google Play and F-Droid listing screenshots of a branch's apps (iPhone,
+# iPad, Android phone and tablet; e2e/*-store-screenshots.sh), uploaded as the "store-screenshots"
+# artifact, laid out at the repo paths fastlane and F-Droid read. Run it on the branch to build
+# (it must contain this file), then put the result in place and commit it:
+#   gh workflow run store-screenshots.yml --ref <branch>
+#   scripts/update-store-screenshots.sh <run id>
+# The Play (gms) screenshots need a MAPS_API_KEY secret that works for debug-signed builds;
+# without one Google Maps draws no tiles there (F-Droid's MapLibre needs no key).
+on:
+  workflow_dispatch:
+    inputs:
+      platforms:
+        type: choice
+        options: [all, ios, android]
+        default: all
+
+permissions:
+  contents: read
+
+env:
+  MAESTRO_CLI_NO_ANALYTICS: 1
+  MAESTRO_DRIVER_STARTUP_TIMEOUT: 300000
+
+jobs:
+  ios:
+    if: inputs.platforms != 'android'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # App Store Connect's required sizes: 6.9" iPhone (1320x2868) and 13" iPad (2064x2752).
+          - { name: iPhone, device: "iPhone 17 Pro Max" }
+          - { name: iPad, device: "iPad Pro 13-inch" }
+    name: ios (${{ matrix.name }})
+    runs-on: macos-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+
+      - name: Install tools
+        run: |
+          brew install xcodegen
+          # As in app-e2e.yml: the installer can fail transiently and `curl | bash` hides it.
+          for attempt in 1 2 3 4; do
+            curl -fsSL --retry 3 "https://get.maestro.mobile.dev" -o "$RUNNER_TEMP/maestro-install.sh" \
+              && bash "$RUNNER_TEMP/maestro-install.sh" \
+              && [ -x "$HOME/.maestro/bin/maestro" ] && break
+            echo "maestro install attempt $attempt failed" >&2
+            sleep $((attempt * 10))
+          done
+          echo "$HOME/.maestro/bin" >> "$GITHUB_PATH"
+          "$HOME/.maestro/bin/maestro" --version
+
+      - name: Screenshots
+        env:
+          DEVICE: ${{ matrix.device }}
+          E2E_WORK: ${{ runner.temp }}/e2e
+        run: e2e/ios-store-screenshots.sh "$RUNNER_TEMP/raw"
+
+      # JPEG (App Store Connect takes either; a full-screen map is several MB as PNG), named so
+      # deliver's alphabetical order is the scene order.
+      - name: Lay out for fastlane
+        env:
+          NAME: ${{ matrix.name }}
+        run: |
+          dir="$RUNNER_TEMP/out/ios/fastlane/screenshots/en-US"
+          mkdir -p "$dir"
+          for f in "$RUNNER_TEMP"/raw/[0-9]*.png; do
+            sips -s format jpeg -s formatOptions 90 "$f" --out "$dir/$NAME-$(basename "$f" .png).jpg" >/dev/null
+          done
+          sips -g pixelWidth -g pixelHeight "$dir"/*.jpg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: store-part-ios-${{ matrix.name }}
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: store-debug-ios-${{ matrix.name }}
+          path: |
+            ${{ runner.temp }}/raw
+            ${{ runner.temp }}/e2e/server.log
+            ~/.maestro/tests/
+          retention-days: 7
+
+  android:
+    if: inputs.platforms != 'ios'
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: [fdroid, gms]
+        screen: [phone, tablet]
+        include:
+          # pixel_2 is 1080x1920: Play wants 9:16 phone screenshots (no more than 2:1).
+          - { screen: phone, profile: pixel_2 }
+          - { screen: tablet, profile: pixel_tablet }
+    name: android (${{ matrix.flavor }}, ${{ matrix.screen }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      FLAVOR: ${{ matrix.flavor }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Install tools
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-36"
+          # As in app-e2e.yml: retried, since a corrupt download otherwise fails the emulator action.
+          for attempt in 1 2 3; do
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --channel=0 "emulator" \
+              "system-images;android-34;google_apis;x86_64" \
+              && [ -x "$ANDROID_HOME/emulator/emulator" ] \
+              && [ -f "$ANDROID_HOME/emulator/source.properties" ] \
+              && [ -f "$ANDROID_HOME/system-images/android-34/google_apis/x86_64/system.img" ] && break
+            [ "$attempt" = 3 ] && exit 1
+            echo "SDK install attempt $attempt failed" >&2
+            sleep $((attempt * 15))
+          done
+          for attempt in 1 2 3 4; do
+            curl -fsSL --retry 3 "https://get.maestro.mobile.dev" -o "$RUNNER_TEMP/maestro-install.sh" \
+              && bash "$RUNNER_TEMP/maestro-install.sh" \
+              && [ -x "$HOME/.maestro/bin/maestro" ] && break
+            echo "maestro install attempt $attempt failed" >&2
+            sleep $((attempt * 10))
+          done
+          echo "$HOME/.maestro/bin" >> "$GITHUB_PATH"
+          "$HOME/.maestro/bin/maestro" --version
+
+      - name: Build the APK
+        env:
+          APK: ${{ runner.temp }}/app.apk
+          E2E_WORK: ${{ runner.temp }}/e2e
+          E2E_BUILD_ONLY: 1
+          MAPS_API_KEY: ${{ matrix.flavor == 'gms' && secrets.MAPS_API_KEY || '' }}
+        run: e2e/android-store-screenshots.sh "$RUNNER_TEMP/raw"
+
+      - name: Screenshots
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          APK: ${{ runner.temp }}/app.apk
+          E2E_WORK: ${{ runner.temp }}/e2e
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: ${{ matrix.profile }}
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: e2e/android-store-screenshots.sh "$RUNNER_TEMP/raw"
+
+      # gms is the Play build (fastlane supply's layout), fdroid the F-Droid one (Triple-T's,
+      # which F-Droid reads from the repo).
+      - name: Lay out for Play / F-Droid
+        env:
+          SCREEN: ${{ matrix.screen }}
+        run: |
+          case "$FLAVOR-$SCREEN" in
+            gms-phone) dir=android/fastlane/play_metadata/en-US/images/phoneScreenshots ;;
+            gms-tablet) dir=android/fastlane/play_metadata/en-US/images/tenInchScreenshots ;;
+            fdroid-phone) dir=android/src/fdroid/play/listings/en-US/graphics/phone-screenshots ;;
+            fdroid-tablet) dir=android/src/fdroid/play/listings/en-US/graphics/large-tablet-screenshots ;;
+          esac
+          mkdir -p "$RUNNER_TEMP/out/$dir"
+          cp "$RUNNER_TEMP"/raw/[0-9]*.png "$RUNNER_TEMP/out/$dir/"
+          file "$RUNNER_TEMP/out/$dir"/*.png
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: store-part-android-${{ matrix.flavor }}-${{ matrix.screen }}
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: store-debug-android-${{ matrix.flavor }}-${{ matrix.screen }}
+          path: |
+            ${{ runner.temp }}/raw
+            ${{ runner.temp }}/e2e/server.log
+            ~/.maestro/tests/
+          retention-days: 7
+
+  # One artifact with every part that succeeded, for scripts/update-store-screenshots.sh.
+  merge:
+    needs: [ios, android]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/upload-artifact/merge@v4
+        with:
+          name: store-screenshots
+          pattern: store-part-*
+          delete-merged: true
+          retention-days: 14

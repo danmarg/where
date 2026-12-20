@@ -117,3 +117,39 @@ maestro_flow() {
   done
   fail "maestro flow $flow failed"
 }
+
+# ios_build_sim_app <out.app>: this checkout's Debug build for the simulator, ad-hoc signed. On the
+# simulator, Debug builds talk to the local server (127.0.0.1:8080, see ServerConfig.swift).
+ios_build_sim_app() {
+  local out=$1
+  log "Building the iOS app"
+  touch "$ROOT/ios/Local.xcconfig"
+  (cd "$ROOT/ios" && xcodegen --quiet)
+  (cd "$ROOT" && ./gradlew :shared:assembleSharedDebugXCFramework --quiet)
+  (cd "$ROOT/ios" && xcodebuild build -scheme Where -configuration Debug -sdk iphonesimulator \
+    -destination 'generic/platform=iOS Simulator' -derivedDataPath "$WORK/dd" \
+    CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= \
+    -quiet)
+  rm -rf "$out"
+  cp -R "$WORK/dd/Build/Products/Debug-iphonesimulator/Where.app" "$out"
+}
+
+# ios_create_sim <name> <model>: creates and boots a simulator, and prints its UDID. <model> is a
+# device type name ("iPhone 17 Pro Max") or the start of one ("iPad Pro 13-inch"), which picks the
+# newest match, so the same name keeps working as Xcode adds models.
+ios_create_sim() {
+  local name=$1 model=$2 type udid
+  type=$(xcrun simctl list devicetypes -j | python3 -I -c '
+import json, sys
+want = sys.argv[1]
+names = [t["name"] for t in json.load(sys.stdin)["devicetypes"]]
+match = [n for n in names if n == want] or [n for n in names if n.startswith(want)]
+print(match[-1] if match else "")
+' "$model")
+  [ -n "$type" ] || fail "no simulator model matches \"$model\" (see xcrun simctl list devicetypes)"
+  echo "Simulator model: $type" >&2
+  udid=$(xcrun simctl create "$name" "$type")
+  xcrun simctl boot "$udid"
+  xcrun simctl bootstatus "$udid" -b >/dev/null
+  echo "$udid"
+}

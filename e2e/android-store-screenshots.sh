@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# Store screenshots of this checkout's Android app (Google Play, F-Droid): the same scenes as
+# e2e/ios-store-screenshots.sh (a friend on the map, the invite QR code, naming a new friend, the
+# friends list), saved as <out-dir>/<n>-<scene>.png with a clean status bar (demo mode). Uses a
+# Debug build, which talks to the host's local server (10.0.2.2:8080). The emulator's screen
+# decides what they're screenshots of (phone, tablet). The "Store screenshots" workflow runs this
+# per flavor and screen and puts the results where fastlane and F-Droid look.
+#
+# Runs against a booted emulator with maestro installed. Usage: e2e/android-store-screenshots.sh <out-dir>
+# Env: FLAVOR (fdroid, default, or gms: Google Maps draws no tiles without a real MAPS_API_KEY),
+#      APK (prebuilt; built here if missing), ABI (default x86_64), E2E_BUILD_ONLY=1 (build the APK and stop).
+source "$(dirname "$0")/lib.sh"
+
+OUT=${1:?usage: $0 <out-dir>}
+PKG=net.af0.where
+FLAVOR=${FLAVOR:-fdroid}
+case "$FLAVOR" in
+  fdroid) FLAVOR_CAP=Fdroid ;;
+  gms)
+    FLAVOR_CAP=Gms
+    if [ -z "${MAPS_API_KEY:-}" ]; then
+      echo "::warning::MAPS_API_KEY is not set: the gms build's map will have no tiles"
+      export MAPS_API_KEY=placeholder
+    fi
+    ;;
+  *) echo "FLAVOR must be fdroid or gms" >&2; exit 2 ;;
+esac
+ABI=${ABI:-x86_64}
+APK=${APK:-$WORK/app.apk}
+STATUS=failed
+cleanup() {
+  if [ "$STATUS" != passed ] && [ -z "$E2E_BUILD_ONLY" ]; then
+    adb exec-out screencap -p > "$OUT/zz-failed.png" 2>/dev/null || true
+  fi
+  stop_server
+  [ "$STATUS" = passed ] && rm -rf "$WORK" || echo "Failed; state kept in $WORK"
+}
+trap cleanup EXIT
+mkdir -p "$OUT"
+
+if [ ! -f "$APK" ]; then
+  log "Building the Android app ($FLAVOR)"
+  (cd "$ROOT" && ./gradlew :android:assembleStandard${FLAVOR_CAP}Debug --quiet)
+  cp "$(ls "$ROOT"/android/build/outputs/apk/standard${FLAVOR_CAP}/debug/*"$ABI"*.apk | head -1)" "$APK"
+fi
+if [ -n "$E2E_BUILD_ONLY" ]; then
+  STATUS=passed
+  exit 0
+fi
+
+# The debug build is debuggable, so run-as can read its database.
+app_query() {
+  adb exec-out run-as "$PKG" cat databases/where.db > "$WORK/app.db" 2>/dev/null || return 1
+  db_query "$WORK/app.db" "$1"
+}
+friend_count_is() { [ "$(app_query "SELECT count(*) FROM Friends")" = "$1" ]; }
+app_has_lat() { [ "$(app_query "SELECT lastLat FROM Friends")" = "$1" ]; }
+invite_url() {
+  adb exec-out run-as "$PKG" cat databases/where.db > "$WORK/app.db" 2>/dev/null || return 1
+  invite_url_from_db "$WORK/app.db"
+}
+
+set_location() {
+  local p
+  for p in gps network; do
+    adb shell cmd location providers set-test-provider-location $p --location "$1,$2" --accuracy 10
+  done
+}
+
+demo() { adb shell am broadcast -a com.android.systemui.demo -e command "$@" >/dev/null; }
+
+# shot <name> [<seconds to settle>]
+shot() {
+  sleep "${2:-2}"
+  adb exec-out screencap -p > "$OUT/$1.png"
+  echo "✓ $1"
+}
+
+build_server_and_cli
+start_server
+
+adb wait-for-device
+adb uninstall "$PKG" >/dev/null 2>&1 || true
+adb shell cmd location set-location-enabled true
+adb shell appops set com.android.shell android:mock_location allow
+adb shell cmd location providers add-test-provider gps --requiresSatellite --supportsAltitude
+adb shell cmd location providers add-test-provider network --requiresNetwork --supportsAltitude
+adb shell cmd location providers set-test-provider-enabled gps true
+adb shell cmd location providers set-test-provider-enabled network true
+set_location 37.3894 -122.0819
+
+adb install "$APK" >/dev/null
+for p in ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION ACCESS_BACKGROUND_LOCATION POST_NOTIFICATIONS; do
+  adb shell pm grant "$PKG" "android.permission.$p" 2>/dev/null || true
+done
+# As a user who accepted the app's battery prompt (which otherwise covers the screen on launch).
+adb shell dumpsys deviceidle whitelist "+$PKG" >/dev/null
+
+# A clean status bar.
+adb shell settings put global sysui_demo_allowed 1
+demo enter
+demo clock -e hhmm 0941
+demo battery -e level 100 -e plugged false
+demo network -e wifi show -e level 4
+demo network -e mobile show -e datatype none -e level 4
+demo notifications -e visible false
+
+log "Invite"
+maestro_flow store/android-invite.yaml
+shot 2-invite
+URL=""
+fetch_invite() { URL=$(invite_url) && [ -n "$URL" ]; }
+retry 30 fetch_invite || fail "no pending invite in the app's database"
+cli bob join "$URL" Bob | grep -q "Posted KeyExchangeInit" || fail "CLI could not join the app's invite"
+
+log "Naming the new friend"
+maestro_flow store/android-name-friend.yaml
+shot 3-name
+maestro_flow store/android-save-friend.yaml
+retry 60 friend_count_is 1 || fail "the app did not complete pairing"
+
+log "Friends and map"
+cli bob send 46.948 7.447 --force | grep -q successfully || fail "CLI send failed"
+retry 60 app_has_lat 46.948 || fail "the app never received Bob's location"
+maestro_flow store/android-friends.yaml
+shot 4-friends
+maestro_flow store/android-zoom.yaml
+shot 1-map 8
+
+STATUS=passed
+log "Screenshots in $OUT"

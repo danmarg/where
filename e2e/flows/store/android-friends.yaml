@@ -1,0 +1,12 @@
+# The friends sheet (half expanded, over the map), with Bob's location received.
+appId: net.af0.where
+---
+- launchApp:
+    stopApp: false
+- tapOn:
+    text: "[0-9]+"
+    rightOf: "You"
+- extendedWaitUntil:
+    visible: "Bob"
+    timeout: 15000
+- waitForAnimationToEnd

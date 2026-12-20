@@ -21,23 +21,11 @@ cleanup() {
 trap cleanup EXIT
 mkdir -p "$OUT"
 
-app=${APP:-}
-if [ -z "$app" ]; then
-  log "Building the app"
-  touch "$ROOT/ios/Local.xcconfig"
-  (cd "$ROOT/ios" && xcodegen --quiet)
-  (cd "$ROOT" && ./gradlew :shared:assembleSharedDebugXCFramework --quiet)
-  (cd "$ROOT/ios" && xcodebuild build -scheme Where -configuration Debug -sdk iphonesimulator \
-    -destination 'generic/platform=iOS Simulator' -derivedDataPath "$WORK/dd" \
-    CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= \
-    -quiet)
-  app="$WORK/dd/Build/Products/Debug-iphonesimulator/Where.app"
-fi
+app=${APP:-$WORK/Where.app}
+[ -d "$app" ] || ios_build_sim_app "$app"
 
 log "Running $FLOW"
-SIM=$(xcrun simctl create where-shots "${DEVICE:-iPhone 17}")
-xcrun simctl boot "$SIM"
-xcrun simctl bootstatus "$SIM" -b >/dev/null
+SIM=$(ios_create_sim where-shots "${DEVICE:-iPhone 17}")
 xcrun simctl location "$SIM" set 52.520,13.405
 xcrun simctl install "$SIM" "$app"
 xcrun simctl privacy "$SIM" grant location-always "$BUNDLE"
