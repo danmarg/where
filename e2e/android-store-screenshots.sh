@@ -81,6 +81,20 @@ clean_status_bar() {
   demo notifications -e visible false
 }
 
+# Whether a friend's pin is on screen: the app's pins (and Google Maps' default marker) are red,
+# which the map's own colors aren't. Counted in a raw screencap (a header, then RGBA rows).
+pin_visible() {
+  adb exec-out screencap > "$WORK/screen.raw" || return 1
+  python3 -I - "$WORK/screen.raw" <<'PY'
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+w, h = struct.unpack_from("<II", d)
+px = d[len(d) - w * h * 4:]
+red = sum(1 for i in range(0, len(px), 16) if px[i] > 128 and px[i + 1] < 51 and px[i + 2] < 64)
+sys.exit(0 if red > 50 else 1)
+PY
+}
+
 # shot <name> [<seconds to settle>]
 shot() {
   clean_status_bar
@@ -150,11 +164,21 @@ maestro_flow store/android-friends.yaml
 cli bob send 46.948 7.447 --force | grep -q successfully || fail "CLI send failed"
 retry 60 app_has_lat 46.948 || fail "the app never received Bob's second location"
 shot 4-friends
-# Once more, so the label of the selected pin says just now.
-cli bob send 46.949 7.447 --force | grep -q successfully || fail "CLI send failed"
-retry 60 app_has_lat 46.949 || fail "the app never received Bob's third location"
-maestro_flow store/android-zoom.yaml
-shot 1-map 8
+# On the emulator, MapLibre sometimes draws no symbols at all (labels, pins) after the long jump
+# to Bob, and doesn't recover; a fresh start of the app usually does. (Real devices are fine.)
+for attempt in 1 2 3; do
+  # A new location each time, so the label of the selected pin says just now.
+  cli bob send "46.949$attempt" 7.447 --force | grep -q successfully || fail "CLI send failed"
+  retry 60 app_has_lat "46.949$attempt" || fail "the app never received Bob's location"
+  maestro_flow store/android-zoom.yaml
+  sleep 8
+  pin_visible && break
+  [ "$attempt" = 3 ] && { echo "::warning::no pin for Bob on the map (no MAPS_API_KEY, for gms?)"; break; }
+  echo "no pin for Bob on the map (attempt $attempt); restarting the app"
+  adb shell am force-stop "$PKG"
+  maestro_flow store/android-friends.yaml
+done
+shot 1-map 0
 
 STATUS=passed
 log "Screenshots in $OUT"
