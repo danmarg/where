@@ -75,6 +75,21 @@ platform :android do
       skip_upload_apk: true,
       aab: aab_path,
       metadata_path: File.expand_path("play_metadata", __dir__),
+      # Screenshots go up separately, with upload_screenshots.
+      skip_upload_screenshots: true,
+    )
+  end
+
+  desc "Replace the Play listing's screenshots with play_metadata/en-US/images/ " \
+       "(from the Store screenshots workflow; see RELEASING.md)"
+  lane :upload_screenshots do
+    upload_to_play_store(
+      metadata_path: File.expand_path("play_metadata", __dir__),
+      skip_upload_apk: true,
+      skip_upload_aab: true,
+      skip_upload_metadata: true,
+      skip_upload_changelogs: true,
+      skip_upload_images: true,
     )
   end
 

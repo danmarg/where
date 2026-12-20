@@ -1,0 +1,8 @@
+# Tapping a friend closes the sheet and centers the map on them.
+appId: net.af0.where
+---
+- tapOn: "Bob"
+- extendedWaitUntil:
+    notVisible: " ?Invite"
+    timeout: 10000
+- waitForAnimationToEnd

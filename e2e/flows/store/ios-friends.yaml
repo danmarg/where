@@ -1,0 +1,10 @@
+# The Friends sheet, with Bob's location received.
+appId: net.af0.WhereApp
+---
+- launchApp:
+    stopApp: false
+- runFlow: ../ios-shots/open-friends-sheet.yaml
+- extendedWaitUntil:
+    visible: "Bob"
+    timeout: 15000
+- waitForAnimationToEnd
