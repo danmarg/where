@@ -1,3 +1,5 @@
+require "json"
+require "open3"
 require "tmpdir"
 
 default_platform(:android)
@@ -22,6 +24,28 @@ platform :android do
       project_dir: "../",
       task: ":android:bundleStandardGmsRelease",
     )
+  end
+
+  # Checks the signature on a commit that is about to be released, once commit signing is set up
+  # (RELEASING.md, "Commit signing"). git fails an SSH signature unless its key is listed in
+  # gpg.ssh.allowedSignersFile, which lives outside the repo so a commit can't add its own key.
+  def check_commit_signature(commit)
+    if `git config --type=bool commit.gpgsign`.strip != "true"
+      UI.important("Commit signing is off, so #{commit[0, 8]} isn't being checked for a signature (see RELEASING.md).")
+      return
+    end
+    out, status = Open3.capture2e("git", "verify-commit", commit)
+    UI.user_error!("#{commit[0, 8]} has no valid signature from an allowed signer (see RELEASING.md):\n#{out}") unless status.success?
+    UI.success("#{commit[0, 8]} is signed by an allowed signer.")
+  end
+
+  # :none, :draft or :published. Any other failure (network, auth) stops the lane rather than
+  # passing for "no release".
+  def github_release_state(tag, repo)
+    out, err, status = Open3.capture3("gh", "release", "view", tag, "-R", repo, "--json", "isDraft")
+    return JSON.parse(out)["isDraft"] ? :draft : :published if status.success?
+    return :none if err.include?("release not found")
+    UI.user_error!("Can't tell whether #{tag} already has a GitHub release:\n#{err}")
   end
 
   def bump_version(gradle_file)
@@ -49,6 +73,8 @@ platform :android do
     # release_github_binaries tags whatever HEAD is, and requires a clean tree.
     sh("git", "add", gradle_file)
     sh("git", "commit", "-m", "Bump Android version to #{new_version_name} (#{new_version_code})")
+    # Before the build and the Play upload: signing the commit later would change its hash.
+    check_commit_signature(`git rev-parse HEAD`.strip)
   end
 
   desc "Build the release AAB and upload to Google Play (internal track)"
@@ -156,6 +182,17 @@ platform :android do
       UI.user_error!("#{tag} on origin is annotated; F-Droid needs a lightweight tag. Rerun with FORCE_RETAG=1 to replace it.")
     end
 
+    # Published APKs are never replaced: F-Droid and users may already have them, and with
+    # immutable releases GitHub refuses anyway. A run that failed part-way leaves a draft, which
+    # a rerun picks up.
+    release_state = github_release_state(tag, repo)
+    if release_state == :published && !force
+      UI.user_error!("#{tag} is already published. Release a new version, or set FORCE_RETAG=1 to replace its APKs (impossible if the release is immutable).")
+    end
+
+    # Repairs may target a commit from before signing was set up.
+    check_commit_signature(target) unless force
+
     # F-Droid builds the tag from GitHub, so HEAD must be on origin/main. A local main that is
     # only ahead (deploy's version-bump commit, not pushed yet) is pushed here; anything else
     # (another branch, a diverged main) stops.
@@ -198,27 +235,6 @@ platform :android do
       gradle(project_dir: src, task: ":android:assembleStandardGmsRelease", properties: { "enableAbiSplits" => "true" })
       gradle(project_dir: src, task: ":android:assembleStandardFdroidRelease", properties: { "enableAbiSplits" => "true" })
 
-      # Tag after a successful build so it always points to the commit whose source
-      # was actually compiled (not a pre-build HEAD that may lack a version bump).
-      # Lightweight (no -a/-m): an annotated tag's SHA-1 is the tag OBJECT, distinct from the
-      # commit it points to. F-Droid's Tags-based autoupdate (metadata/net.af0.where.yml)
-      # recorded that tag-object hash verbatim as the build "commit" instead of peeling it,
-      # producing a real (if harmless) provenance mismatch against what actually got built.
-      # A lightweight tag's SHA-1 IS the commit hash, so there's nothing to peel.
-      # Tag the commit chosen above (from HEAD as captured before the build), not whatever HEAD is now.
-      UI.user_error!("HEAD moved during the build; refusing to tag.") unless `git rev-parse HEAD`.strip == head
-      sh("git", "tag", "-f", tag, target)
-      if remote_tag.nil?
-        UI.message("Pushing new tag #{tag}...")
-        sh("git", "push", "origin", "refs/tags/#{tag}")
-      elsif annotated && force
-        UI.important("FORCE_RETAG: replacing annotated #{tag} with a lightweight tag at #{target[0, 8]}.")
-        sh("git", "push", "--force", "origin", "refs/tags/#{tag}")
-      elsif remote_tag != target
-        UI.important("FORCE_RETAG: moving #{tag} from #{remote_tag[0, 8]} to #{target[0, 8]}.")
-        sh("git", "push", "--force", "origin", "refs/tags/#{tag}")
-      end
-
       # GMS: Play Store delivery goes through the AAB (bundleStandardGmsRelease, elsewhere); the
       # only APK we publish here is the universal one, purely as a GitHub reference artifact.
       gms_apk = Dir[File.join(src, "android/build/outputs/apk/standardGms/release/*-universal-release.apk")].first
@@ -238,12 +254,39 @@ platform :android do
         UI.user_error!("#{apk} is unsigned — check KEYSTORE_FILE/KEYSTORE_PASSWORD/KEY_PASSWORD") if apk.include?("-unsigned")
       end
 
-      unless system("gh", "release", "view", tag, "-R", repo, out: File::NULL, err: File::NULL)
-        sh("gh", "release", "create", tag, "--title", tag, "--notes", "Release #{version_name}", "-R", repo)
+      UI.user_error!("HEAD moved during the build; refusing to tag.") unless `git rev-parse HEAD`.strip == head
+
+      # Upload to a draft, then push the tag, then publish. Publishing an immutable release locks
+      # its assets, so they all have to be there first, and F-Droid shouldn't see the tag before
+      # the APKs are up. --target because gh refuses a local tag that isn't on GitHub yet.
+      if release_state == :none
+        sh("gh", "release", "create", tag, "--draft", "--target", target, "--title", tag, "--notes", "Release #{version_name}", "-R", repo)
       end
-      all_apks.each do |apk|
-        sh("gh", "release", "upload", tag, apk, "--clobber", "-R", repo)
+      # --clobber replaces what an earlier failed run left in the draft (or, with FORCE_RETAG=1,
+      # a published release's APKs).
+      sh("gh", "release", "upload", tag, *all_apks, "--clobber", "-R", repo)
+
+      # Tag after a successful build so it always points to the commit whose source
+      # was actually compiled (not a pre-build HEAD that may lack a version bump).
+      # Lightweight (no -a/-m): an annotated tag's SHA-1 is the tag OBJECT, distinct from the
+      # commit it points to. F-Droid's Tags-based autoupdate (metadata/net.af0.where.yml)
+      # recorded that tag-object hash verbatim as the build "commit" instead of peeling it,
+      # producing a real (if harmless) provenance mismatch against what actually got built.
+      # A lightweight tag's SHA-1 IS the commit hash, so there's nothing to peel.
+      # Tag the commit chosen above (from HEAD as captured before the build), not whatever HEAD is now.
+      sh("git", "tag", "-f", tag, target)
+      if remote_tag.nil?
+        UI.message("Pushing new tag #{tag}...")
+        sh("git", "push", "origin", "refs/tags/#{tag}")
+      elsif annotated && force
+        UI.important("FORCE_RETAG: replacing annotated #{tag} with a lightweight tag at #{target[0, 8]}.")
+        sh("git", "push", "--force", "origin", "refs/tags/#{tag}")
+      elsif remote_tag != target
+        UI.important("FORCE_RETAG: moving #{tag} from #{remote_tag[0, 8]} to #{target[0, 8]}.")
+        sh("git", "push", "--force", "origin", "refs/tags/#{tag}")
       end
+
+      sh("gh", "release", "edit", tag, "--draft=false", "-R", repo) unless release_state == :published
 
       UI.success("Uploaded signed standardGms (universal) + standardFdroid (#{fdroid_apks.size} ABIs) APKs to GitHub release #{tag}")
     ensure
