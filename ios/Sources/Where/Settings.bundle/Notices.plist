@@ -42,7 +42,7 @@ Copyright 2017-2023 JetBrains s.r.o and respective authors and developers</strin
 		</dict>
 		<dict>
 			<key>FooterText</key>
-			<string>kotlinx.atoimcfu library.
+			<string>kotlinx.atomicfu library.
 Copyright 2017 JetBrains s.r.o and respective authors and developers</string>
 			<key>Title</key>
 			<string>atomicfu</string>
