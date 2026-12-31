@@ -8,6 +8,8 @@
 #
 # Runs against a booted emulator with maestro installed. Usage: e2e/android-store-screenshots.sh <out-dir>
 # Env: FLAVOR (fdroid, default, or gms: Google Maps draws no tiles without a real MAPS_API_KEY),
+#      MAPS_API_KEY_SET (true/false: whether a prebuilt gms APK has a real key; otherwise worked out
+#      from MAPS_API_KEY and local.properties. With one, a map without Bob's pin fails the run),
 #      APK (prebuilt; built here if missing), ABI (default x86_64), E2E_BUILD_ONLY=1 (build the APK and stop).
 source "$(dirname "$0")/lib.sh"
 
@@ -18,7 +20,13 @@ case "$FLAVOR" in
   fdroid) FLAVOR_CAP=Fdroid ;;
   gms)
     FLAVOR_CAP=Gms
-    if [ -z "${MAPS_API_KEY:-}" ]; then
+    if [ -z "${MAPS_API_KEY_SET:-}" ]; then
+      MAPS_API_KEY_SET=false
+      if [ -n "${MAPS_API_KEY:-}" ] || grep -qs '^MAPS_API_KEY=.' "$ROOT/local.properties"; then
+        MAPS_API_KEY_SET=true
+      fi
+    fi
+    if [ "$MAPS_API_KEY_SET" != true ]; then
       echo "::warning::MAPS_API_KEY is not set: the gms build's map will have no tiles"
       export MAPS_API_KEY=placeholder
     fi
@@ -178,7 +186,15 @@ for attempt in 1 2 3; do
   maestro_flow store/android-zoom.yaml
   sleep 8
   pin_visible && break
-  [ "$attempt" = 3 ] && { echo "::warning::no pin for Bob on the map (no MAPS_API_KEY, for gms?)"; break; }
+  if [ "$attempt" = 3 ]; then
+    # Expected only of Google Maps without a key; MapLibre (fdroid) needs none.
+    if [ "$FLAVOR" = gms ] && [ "$MAPS_API_KEY_SET" != true ]; then
+      echo "::warning::no pin for Bob on the map (no MAPS_API_KEY)"
+      break
+    fi
+    [ "$FLAVOR" = gms ] && echo "Does MAPS_API_KEY work for debug-signed builds?" >&2
+    fail "no pin for Bob on the map after $attempt attempts"
+  fi
   echo "no pin for Bob on the map (attempt $attempt); restarting the app"
   adb shell am force-stop "$PKG"
   maestro_flow store/android-friends.yaml

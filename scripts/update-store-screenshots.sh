@@ -8,12 +8,25 @@
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 RUN=${1:?usage: $0 <run id>}
-TMP=$(mktemp -d)
+# In the repo, so that putting the new files in place is a rename on the same filesystem.
+TMP=$(mktemp -d "$ROOT/.store-screenshots.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
 gh run download "$RUN" -n store-screenshots -D "$TMP"
 cd "$TMP"
-find . -type f \( -name '*.png' -o -name '*.jpg' \) | while read -r f; do
+find . -type f \( -name '*.png' -o -name '*.jpg' \) | sort > .files
+[ -s .files ] || { echo "no screenshots in run $RUN" >&2; exit 1; }
+
+# Check every image, and that its folder is there, before removing any old one.
+while read -r f; do
+  case "$(file -b --mime-type "$f")" in
+    image/png | image/jpeg) ;;
+    *) echo "not a PNG or JPEG, nothing replaced: $f" >&2; exit 1 ;;
+  esac
+  mkdir -p "$ROOT/$(dirname "$f")"
+done < .files
+
+while read -r f; do
   dir=$(dirname "${f#./}")
   name=$(basename "$f")
   # App Store screenshots of every device share one folder, told apart by a prefix (iPhone-*).
@@ -22,12 +35,11 @@ find . -type f \( -name '*.png' -o -name '*.jpg' \) | while read -r f; do
     *) set_glob="*" ;;
   esac
   key="$dir/$set_glob"
-  if ! grep -qxF "$key" "$TMP/.cleared" 2>/dev/null; then
-    mkdir -p "$ROOT/$dir"
+  if ! grep -qxF "$key" .cleared 2>/dev/null; then
     # shellcheck disable=SC2086 # the glob
     (cd "$ROOT/$dir" && rm -f $set_glob)
-    echo "$key" >> "$TMP/.cleared"
+    echo "$key" >> .cleared
   fi
-  cp "$f" "$ROOT/$dir/$name"
+  mv "$f" "$ROOT/$dir/$name"
   echo "$dir/$name"
-done
+done < .files

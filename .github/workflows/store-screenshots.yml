@@ -164,6 +164,8 @@ jobs:
         env:
           APK: ${{ runner.temp }}/app.apk
           E2E_WORK: ${{ runner.temp }}/e2e
+          # Whether the APK built above has a key: then a map without Bob's pin fails the job.
+          MAPS_API_KEY_SET: ${{ secrets.MAPS_API_KEY != '' }}
         with:
           api-level: 34
           target: google_apis

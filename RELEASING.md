@@ -39,7 +39,11 @@ F-Droid reads its set (`android/src/fdroid/play/listings/en-US/graphics/`) from 
 next build. The others go up with their own lanes, not with `release`/`deploy`:
 `cd ios && fastlane ios upload_screenshots` once `release` has created the version being
 prepared for submission (it replaces that version's screenshots), and
-`cd android && fastlane android upload_screenshots` (replaces the Play listing's). The Play set
+`cd android && fastlane android upload_screenshots` (replaces the Play listing's). Try the latter
+with `SUPPLY_VALIDATE_ONLY=true` first: Play checks the upload but nothing is published. If it stops
+with "More than one release found in this track" (e.g. during a staged rollout), set
+`SUPPLY_VERSION_CODE` to a version code on the production track; it only has to find a release, as
+the screenshots belong to the listing. The Play set
 comes from the gms build, whose map needs a `MAPS_API_KEY` repository secret that works for
 debug-signed builds; without one, its map has no tiles.
 
