@@ -69,11 +69,16 @@ cli_got_lat_prefix() { cli bob poll --once | grep -q "Location from .*: $1"; }
 # A live friend's app sends keepalives on its own; the CLI only when told to. Without them the app
 # treats bob as unresponsive after 5 min and sends to him at most once per 5 min
 # (UNRESPONSIVE_SEND_INTERVAL_SECONDS), longer than the waits below. At most once a minute; a
-# failure is ignored, since the next call tries again.
+# failure is only logged, since the next call tries again. (Not through cli, which drops stderr;
+# and the command exits 0 even if the send failed, so check what it printed.)
 KEEPALIVE_AT=0
 bob_keepalive() {
   [ $SECONDS -lt $KEEPALIVE_AT ] && return 0
-  cli bob keepalive >/dev/null || return 0
+  local out
+  if ! out=$("$CLI" keepalive --state "$WORK/bob.json" 2>&1) || [[ $out != *"Keepalive sent"* ]]; then
+    echo "Warning: CLI keepalive failed: $out" >&2
+    return 0
+  fi
   KEEPALIVE_AT=$((SECONDS + 60))
 }
 

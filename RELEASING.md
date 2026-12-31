@@ -71,8 +71,10 @@ with a clean tree. It:
 - Stops if `v<versionName>` is already on GitHub at another commit: that version was released,
   so run `deploy` first. It also stops if that version's release is already published. To repair a
   published release at its original commit, check that commit out (`git checkout --detach <sha>`)
-  and set `FORCE_RETAG=1`. With immutable releases on (see "GitHub settings") neither the tag nor
-  the APKs can be replaced: release a new version instead.
+  and set `FORCE_RETAG=1`. An immutable release (see "GitHub settings") can't be repaired, so the
+  lane stops even with `FORCE_RETAG=1`: release a new version instead.
+- Stops if there is a draft release for `v<versionName>` made for another commit. Delete the draft
+  (`gh release delete v<versionName>`) and run it again.
 - Builds signed `standardGms` (universal) and `standardFdroid` (per-ABI) release APKs in a fresh
   clone (in a temp dir) of the commit the tag will point at, with only `local.properties` copied
   in (not `local.gradle.kts`, which may redirect build output). Both matter for F-Droid's reproducible-build check: leftover
@@ -81,7 +83,9 @@ with a clean tree. It:
 - Checks the tagged commit's signature, if commit signing is on (see "Commit signing").
 - Uploads all the APKs to a draft GitHub Release.
 - Tags the version-bump commit (HEAD with `FORCE_RETAG=1`) as `v<versionName>` and pushes the tag (lightweight, so F-Droid records the commit).
-- Publishes the release. If the lane fails before this, run it again: it picks up the draft.
+- Publishes the release. If the lane fails before this, run it again: it picks up the draft. If
+  only this step fails, the tag is already public and F-Droid may look for the APKs, so publish
+  right away: `gh release edit v<versionName> --draft=false`.
 
 Nothing else is manual. `fdroiddata/metadata/net.af0.where.yml` has `AutoUpdateMode: Version` and
 `UpdateCheckMode: Tags ^v[\d.]+$`, so F-Droid's own CI notices the new tag, updates the `Builds:`
@@ -128,15 +132,19 @@ are ready on main:
 
 This tags the current `origin/main` as `server-vYYYY.MM.DD.N` and pushes the tag; the Deploy
 Server workflow deploys that commit to Fly. Merging to main does not deploy, and app release
-tags (`v*`) don't either. To roll back, run the workflow by hand from `main`, with an earlier tag
-as its `ref` input:
+tags (`v*`) don't either. To roll back, run the workflow by hand from `main`, with an earlier
+`server-v*` tag as its `tag` input:
 
 ```
-gh workflow run deploy-server.yml -f ref=server-v2026.12.07.1
+gh workflow run deploy-server.yml -f tag=server-v2026.12.07.1
 ```
 
 Running it from `main` matters: a workflow run on an old tag uses that tag's copy of the workflow,
 which may not use the `production` environment that holds the deploy token.
+
+The workflow only takes `server-v*` tags. In an emergency, to deploy a commit on main that was never
+tagged, push a `server-v*` tag at it. If the commit is too old for its own workflow run to work, then
+run the workflow from `main` with that tag, as above.
 
 ## Commit signing
 

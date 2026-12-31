@@ -8,8 +8,8 @@ on:
       - 'server-v*'
   workflow_dispatch:
     inputs:
-      ref:
-        description: Tag or full commit SHA to deploy (e.g. an earlier server-v* tag, to roll back)
+      tag:
+        description: Existing server-v* tag to deploy (e.g. an earlier one, to roll back)
         required: true
 
 concurrency:
@@ -27,10 +27,21 @@ jobs:
     # pushed to any branch could read it. Its protection rules are described in RELEASING.md.
     environment: production
     steps:
+      - name: Require a server-v* tag
+        # Only commits that were deliberately released. To deploy another commit on main, tag it.
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          case "$TAG" in
+            server-v*) ;;
+            *) echo "::error::'$TAG' is not a server-v* tag (see RELEASING.md)"; exit 1 ;;
+          esac
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-          ref: ${{ inputs.ref || github.ref }}
+          # refs/tags/ so that a branch or commit can't stand in for the tag.
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
           persist-credentials: false
       - name: Require a commit on main
         # A tag can point at any commit; only deploy code that went through review on main.
