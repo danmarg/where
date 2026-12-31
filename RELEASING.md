@@ -38,7 +38,8 @@ scripts/update-store-screenshots.sh <run id>          # puts them in place; revi
 F-Droid reads its set (`android/src/fdroid/play/listings/en-US/graphics/`) from the repo with its
 next build. The others go up with their own lanes, not with `release`/`deploy`:
 `cd ios && fastlane ios upload_screenshots` once `release` has created the version being
-prepared for submission (it replaces that version's screenshots), and
+prepared for submission (it replaces all of that version's screenshots, so it needs both the iPhone
+and iPad sets), and
 `cd android && fastlane android upload_screenshots` (replaces the Play listing's). Try the latter
 with `SUPPLY_VALIDATE_ONLY=true` first: Play checks the upload but nothing is published. If it stops
 with "More than one release found in this track" (e.g. during a staged rollout), set
