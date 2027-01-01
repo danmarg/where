@@ -6,7 +6,6 @@ import io.ktor.server.testing.*
 import net.af0.where.e2ee.STORE_GENERATION_HEADER
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 
 class StoreGenerationTest {
@@ -31,10 +30,11 @@ class StoreGenerationTest {
     }
 
     @Test
-    fun `each process gets a fresh random generation`() {
-        val a = ServerState().storeGeneration
-        val b = ServerState().storeGeneration
-        assertEquals(32, a.length)
-        assertNotEquals(a, b)
+    fun `without a configured generation there is no header`() {
+        val state = ServerState(storeGeneration = null)
+        testApplication {
+            application { module(state) }
+            assertNull(client.get("/inbox/tok").headers[STORE_GENERATION_HEADER])
+        }
     }
 }

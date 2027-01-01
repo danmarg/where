@@ -327,10 +327,19 @@ internal class E2eeStore(
         }
     }
 
-    /** Delivered kept frames (§5.4.6), oldest first, including those of removed friends. */
-    suspend fun getDeliveredKeptFrames(): List<KeptFrame> =
+    /**
+     * Delivered kept frames (§5.4.6), oldest first, including those of removed friends; with
+     * [excludingGeneration], only those whose last PUT reported a different one (null included).
+     */
+    suspend fun getDeliveredKeptFrames(excludingGeneration: StoreGeneration? = null): List<KeptFrame> =
         withStoreLock {
-            database.keptFramesQueries.getDelivered().executeAsList().map {
+            val rows =
+                if (excludingGeneration == null) {
+                    database.keptFramesQueries.getDelivered().executeAsList()
+                } else {
+                    database.keptFramesQueries.getDeliveredNotAt(excludingGeneration.value).executeAsList()
+                }
+            rows.map {
                 KeptFrame(
                     friendId = it.friendId,
                     message =
@@ -367,7 +376,10 @@ internal class E2eeStore(
         }
 
     internal fun deleteOutboxByFriendIdInternal(friendId: String) {
-        database.outboxQueries.deleteOutboxByFriendId(friendId)
+        database.transaction {
+            database.outboxQueries.deleteOutboxByFriendId(friendId)
+            database.keptFramesQueries.deleteByFriendId(friendId)
+        }
     }
 
     suspend fun getOutbox(friendId: String): List<EncryptedOutboxMessage> =

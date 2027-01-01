@@ -334,11 +334,17 @@ open class LocationClient(
             if (cleanupDue) {
                 try {
                     store.cleanupExpiredInvites()
-                    store.pruneKeptFrames()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     store.addDiagnosticEvent("cleanupExpiredInvites failed: ${e.message}", coalesceKey = "cleanupExpiredInvites")
+                }
+                try {
+                    store.pruneKeptFrames()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    store.addDiagnosticEvent("pruneKeptFrames failed: ${e.message}", coalesceKey = "pruneKeptFrames")
                 }
             }
 
@@ -434,21 +440,32 @@ open class LocationClient(
      * the token rotation (or the pairing) it carries. Order doesn't matter: there's at most one
      * kept frame per peer, and nothing is posted to its token after it.
      *
-     * A failed re-PUT stops the round; the frame keeps its old generation, so the next poll
-     * retries it. Rounds don't overlap.
+     * A frame whose re-PUT fails keeps its old generation, so the next poll retries it. A server
+     * error (a full or rate-limited mailbox) skips just that frame; a network failure ends the
+     * round, since the rest would fail the same way. Rounds don't overlap. A round works from a
+     * snapshot, so it may re-PUT a frame released meanwhile: harmless, as a re-PUT of any kept
+     * frame is (a dedup no-op, or a copy on a token the peer no longer polls).
      */
     internal suspend fun refreshKeptFrames() {
         val current = service.lastGeneration ?: return
         if (!keptFramesMutex.tryLock()) return
         try {
             val now = currentTimeMillis()
-            for (kept in store.getDeliveredKeptFrames()) {
-                if (kept.generation == current.value) continue
+            for (kept in store.getDeliveredKeptFrames(excludingGeneration = current)) {
                 // Past its lifetime (pruned hourly): re-PUTting it would outlive the server's retention.
                 val isInit = kept.message.payload is KeyExchangeInitPayload
                 val lifetime = if (isInit) KEPT_INIT_LIFETIME_MILLIS else MAILBOX_RETENTION_SECONDS * 1000
                 if (now - kept.message.createdAt > lifetime) continue
-                val generation = service.post(kept.message.token, kept.message.payload)
+                val generation =
+                    try {
+                        service.post(kept.message.token, kept.message.payload)
+                    } catch (e: ServerException) {
+                        store.addDiagnosticEvent(
+                            "refreshKeptFrames: re-PUT rejected (${e.statusCode})",
+                            coalesceKey = "refreshKeptFrames rejected",
+                        )
+                        continue
+                    }
                 store.setKeptFrameGeneration(kept.friendId, kept.message.msgId, generation)
             }
         } finally {

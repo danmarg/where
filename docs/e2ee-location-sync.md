@@ -949,7 +949,8 @@ The server maintains a persistent map of **mailboxes** indexed by 16-byte routin
 4. **Store generation.** Every response to a mailbox request carries a `Where-Store-Generation` header: an opaque string of at most 64 characters, the same for every client and every token.
    - The server MUST change it whenever the store may have lost a post it acknowledged: a restore from a backup, a rollback to an older store, or a move to a different store.
    - Every server instance sharing one store MUST report the same value at the same time. Otherwise clients routed between instances would see it change on every request.
-   - It MAY change it more often. A new random value each time the server starts is enough: a spurious change costs only a round of no-op re-PUTs (§5.4.6).
+   - It SHOULD NOT change it otherwise. Every change makes every client re-PUT its kept frames (§5.4.6), and a frame whose dedup record has lapsed is queued again, on a token its receiver may no longer poll, until retention. So a new value per process start is too often for a server that stops when idle.
+   - A server with no generation sends no header.
    - A client compares the value with the one returned with each kept copy's last PUT (§5.4.6). A response without the header, after the client has seen one, counts as a change: it may come from an older server that doesn't know about generations.
 
 The server exposes the mailbox API: `PUT /inbox/{token}/{msgId}`, `GET /inbox/{token}`, and `DELETE /inbox/{token}/{msgId}`.

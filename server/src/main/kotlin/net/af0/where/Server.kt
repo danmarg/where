@@ -83,7 +83,6 @@ import software.amazon.awssdk.services.dynamodb.model.WriteRequest
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.URI
-import java.security.SecureRandom
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -1433,15 +1432,20 @@ data class ServerState(
     /** Where blocking store calls run (never the Netty event loop); injectable so tests can tell. */
     val storeDispatcher: CoroutineDispatcher = Dispatchers.IO,
     /**
-     * Sent as [STORE_GENERATION_HEADER] on every mailbox response (spec §10.2 item 4). A fresh value
-     * per process: a restore, rollback or store move always comes with a restart, and a spurious
-     * change only costs clients a round of no-op re-PUTs of their kept frames (§5.4.6).
+     * Sent as [STORE_GENERATION_HEADER] on every mailbox response (spec §10.2 item 4), or no header
+     * if null. From MAILBOX_STORE_GENERATION, which the operator changes (to any new value, e.g.
+     * `openssl rand -hex 16`) with every restore, rollback or move of the store, and only then:
+     * not per process, because the machine auto-stops and restarts when idle, and every change
+     * makes every client re-PUT its kept frames (§5.4.6), which re-queues any whose dedup record
+     * has lapsed.
      */
-    val storeGeneration: String = newStoreGeneration(),
+    val storeGeneration: String? = System.getenv("MAILBOX_STORE_GENERATION")?.trim()?.takeIf { it.isNotEmpty() },
 )
 
-/** 16 random bytes, hex: unguessable, so a generation can't be mistaken for an earlier one. */
-internal fun newStoreGeneration(): String = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+/** Adds the store generation header, if there is one. */
+private fun ApplicationCall.storeGenerationHeader(state: ServerState) {
+    state.storeGeneration?.let { response.header(STORE_GENERATION_HEADER, it) }
+}
 
 /**
  * How often the process pings HEALTHCHECK_PING_URL (a Healthchecks.io-style dead-man's-switch
@@ -1622,7 +1626,7 @@ fun Application.module(state: ServerState = ServerState()) {
         get("/health") { call.respondText("ok") }
 
         put("/inbox/{token}/{msgId}") {
-            call.response.header(STORE_GENERATION_HEADER, state.storeGeneration)
+            call.storeGenerationHeader(state)
             val token = call.parameters["token"] ?: return@put call.respond(HttpStatusCode.BadRequest)
             val msgId = call.parameters["msgId"] ?: return@put call.respond(HttpStatusCode.BadRequest)
 
@@ -1656,7 +1660,7 @@ fun Application.module(state: ServerState = ServerState()) {
         }
 
         get("/inbox/{token}") {
-            call.response.header(STORE_GENERATION_HEADER, state.storeGeneration)
+            call.storeGenerationHeader(state)
             val token = call.parameters["token"] ?: return@get call.respond(HttpStatusCode.BadRequest)
             if (token.length > 64) return@get call.respond(HttpStatusCode.BadRequest)
             // Per-token limits alone are bypassed by rotating random tokens, each costing a store query.
@@ -1674,7 +1678,7 @@ fun Application.module(state: ServerState = ServerState()) {
         }
 
         delete("/inbox/{token}") {
-            call.response.header(STORE_GENERATION_HEADER, state.storeGeneration)
+            call.storeGenerationHeader(state)
             val token = call.parameters["token"] ?: return@delete call.respond(HttpStatusCode.BadRequest)
             if (token.length > 64) return@delete call.respond(HttpStatusCode.BadRequest)
             val ids = call.request.queryParameters["ids"]?.split(",")?.filter { it.isNotEmpty() }?.distinct()
@@ -1690,7 +1694,7 @@ fun Application.module(state: ServerState = ServerState()) {
         }
 
         delete("/inbox/{token}/{msgId}") {
-            call.response.header(STORE_GENERATION_HEADER, state.storeGeneration)
+            call.storeGenerationHeader(state)
             val token = call.parameters["token"] ?: return@delete call.respond(HttpStatusCode.BadRequest)
             val msgId = call.parameters["msgId"] ?: return@delete call.respond(HttpStatusCode.BadRequest)
             if (token.length > 64 || msgId.length > 64) {

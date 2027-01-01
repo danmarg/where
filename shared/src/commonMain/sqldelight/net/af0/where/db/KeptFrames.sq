@@ -29,6 +29,10 @@ UPDATE KeptFrames SET generation = ? WHERE msgId = ? AND friendId = ?;
 getDelivered:
 SELECT * FROM KeptFrames WHERE delivered = 1 ORDER BY rowid ASC;
 
+-- Delivered frames whose last PUT reported a generation other than :current (NULL matches NULL).
+getDeliveredNotAt:
+SELECT * FROM KeptFrames WHERE delivered = 1 AND generation IS NOT :current ORDER BY rowid ASC;
+
 deleteByFriendIdAndToken:
 DELETE FROM KeptFrames WHERE friendId = ? AND token = ?;
 

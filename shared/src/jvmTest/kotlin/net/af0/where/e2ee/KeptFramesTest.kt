@@ -40,6 +40,9 @@ class KeptFramesTest {
         /** Every PUT received, duplicates included, as (token, msgId). */
         val puts = mutableListOf<Pair<String, String>>()
 
+        /** Tokens whose PUTs are refused with a 429 (a full or rate-limited mailbox). */
+        val refused = mutableSetOf<String>()
+
         fun restore(
             newGeneration: Boolean = true,
             lose: (String, MailboxPayload) -> Boolean,
@@ -59,6 +62,7 @@ class KeptFramesTest {
             token: String,
             payload: MailboxPayload,
         ): String? {
+            if (token in refused) throw ServerException(429, "refused")
             puts += token to payload.msgId
             if (seen.add(token to payload.msgId)) queues.getOrPut(token) { mutableListOf() }.add(payload)
             return generation
@@ -282,5 +286,41 @@ class KeptFramesTest {
             p.alice.poll()
             assertTrue(p.server.puts.drop(putsBefore).none { it.second == kept.message.msgId })
             assertTrue(p.aliceStore.getDeliveredKeptFrames().isEmpty(), "pruned by the hourly cleanup")
+        }
+
+    @Test
+    fun `a kept frame the server keeps refusing doesn't hold up the others`() =
+        runTest {
+            val server = LossyServer()
+            val aliceStore = testE2eeManager(createTestSqlDriver())
+            val alice = LocationClient("http://localhost", aliceStore, server)
+            val friends =
+                listOf("Bob", "Carol").map { name ->
+                    val store = testE2eeManager(createTestSqlDriver())
+                    val client = LocationClient("http://localhost", store, server)
+                    val qr = aliceStore.createInvite("Alice")
+                    val (init, entry) = store.processScannedQr(qr, name)
+                    client.postKeyExchangeInit(entry.id, qr, init)
+                    val pending = alice.pollPendingInvites().single()
+                    requireNotNull(aliceStore.processKeyExchangeInit(pending.payload, name, pending.inviteEkPub))
+                    Triple(client, store, entry.id)
+                }
+            // A round each way, so Alice's next send to each friend starts an epoch.
+            alice.share(1.0)
+            friends.forEach { (client, _, _) ->
+                client.poll()
+                client.share(2.0)
+            }
+            alice.poll()
+            alice.share(10.0)
+            val kept = aliceStore.getDeliveredKeptFrames()
+            assertEquals(2, kept.size)
+            // Both are lost; the first one's mailbox now refuses every PUT.
+            server.restore { _, payload -> kept.any { it.message.msgId == payload.msgId } }
+            server.refused += kept[0].message.token
+            alice.poll()
+            val after = aliceStore.getDeliveredKeptFrames().associateBy { it.message.msgId }
+            assertEquals("g1", after.getValue(kept[0].message.msgId).generation, "the refused one is retried later")
+            assertEquals("g2", after.getValue(kept[1].message.msgId).generation, "the other one went through")
         }
 }

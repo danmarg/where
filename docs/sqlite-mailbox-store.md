@@ -186,12 +186,12 @@ change. (There's one small addition: see [Store generation](#store-generation).)
 
 The server returns a `Where-Store-Generation` response header on mailbox requests: an opaque value
 that changes whenever the store might have lost acknowledged writes.
-- **Simplest version:** a new random value on every boot. Deploys are rare, and the only cost of a
-  spurious change is a round of dedup-hit re-PUTs.
-  - With `auto_stop_machines` and `min_machines_running = 0`, auto-starts also count as boots.
-    Check how often the machine actually stops (`fly machine status` events).
-  - Don't store the generation in the database to avoid that: a restore would bring the old value
-    back, which is exactly the case it has to catch.
+- **As built:** `MAILBOX_STORE_GENERATION` (a Fly secret), which the operator sets to a new value
+  (`openssl rand -hex 16`) with every restore, rollback or store move, and only then. Not a value
+  per boot: the machine auto-stops when idle, and each change makes every client re-PUT, which
+  re-queues frames whose dedup record has lapsed (spec §10.2 item 4). Not stored in the database
+  either: a restore would bring the old value back, which is exactly the case it has to catch.
+  The cutover (step 3) and any rollback (step 4) each set a new value.
 - **Old clients:** ignore the header.
 - **What it is:** an HTTP API addition, not a protocol message change.
 

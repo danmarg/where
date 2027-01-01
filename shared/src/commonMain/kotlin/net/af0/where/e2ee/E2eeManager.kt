@@ -518,7 +518,8 @@ class E2eeManager(
     }
 
     /** Delivered kept frames (§5.4.6), including removed friends'. */
-    suspend fun getDeliveredKeptFrames(): List<KeptFrame> = persistence.getDeliveredKeptFrames()
+    suspend fun getDeliveredKeptFrames(excludingGeneration: StoreGeneration? = null): List<KeptFrame> =
+        persistence.getDeliveredKeptFrames(excludingGeneration)
 
     suspend fun setKeptFrameGeneration(
         friendId: String,
