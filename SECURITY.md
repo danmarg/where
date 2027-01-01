@@ -69,6 +69,19 @@ treat as accepted should not be accepted, or that a stated guarantee is
 unachievable as specified — that is in scope and we want to hear about
 it. Frame the report as a critique of the spec, not just the code.
 
+## Verifying a download
+
+APKs from [GitHub Releases](https://github.com/danmarg/where/releases) and F-Droid are signed with
+the certificate that has this SHA-256 fingerprint:
+
+```
+84dcb5b4c60ad10451be98c977a71de31f815089fef1007f9604e0fd87a5016e
+```
+
+Check one with `apksigner verify --print-certs <file>.apk`. F-Droid also rebuilds its APKs from
+source and publishes ours only if they match. Copies from Google Play may be signed with a
+different key.
+
 ## Safe harbor
 
 We will not pursue legal action against researchers who:
