@@ -201,6 +201,8 @@ and gets an answer, just from a store that's missing some of its posts.
 
 ### Transition keep: the client change
 
+**Now specified in the protocol spec, §5.4.6 (kept frames) and §10.2 item 4 (store generation), which are normative where this section differs.** Since this section was written: removing a friend keeps its copies (the farewell may need them), the latest `StoppedSharing` is not kept (an accepted limitation), generations are compared only on 2xx responses, and copies past retention are released.
+
 The design is Appendix A.1 of `docs/long-absence-recovery.md` ("Keep the transition frame alive
 until the peer has read it"), reviewed there and deferred because retention covered long absences.
 With one change of trigger, it also makes the protocol survive a store that loses acknowledged
