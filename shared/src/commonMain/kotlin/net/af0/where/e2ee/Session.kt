@@ -3,6 +3,7 @@ package net.af0.where.e2ee
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -479,6 +480,7 @@ object Session {
                 }
                 is MessagePlaintext.Keepalive -> {
                     put("type", "ka")
+                    msg.stopped?.let { put("stopped", it) }
                 }
                 is MessagePlaintext.StoppedSharing -> {
                     put("type", "stop")
@@ -492,7 +494,8 @@ object Session {
             val obj = Json.decodeFromString<JsonObject>(bytes.decodeToString())
             when (obj["type"]?.jsonPrimitive?.content) {
                 "loc" -> decodeLocation(obj) ?: MessagePlaintext.Keepalive()
-                "ka" -> MessagePlaintext.Keepalive()
+                // Lenient like "stop": a missing or invalid "stopped" is a plain Keepalive.
+                "ka" -> MessagePlaintext.Keepalive(stopped = (obj["stopped"] as? JsonPrimitive)?.longOrNull)
                 "stop" -> {
                     // Lenient: a malformed "stop" missing/invalid ts degrades to a
                     // Keepalive instead of hard-failing the whole frame, matching
@@ -588,7 +591,12 @@ sealed class MessagePlaintext {
             }
     }
 
-    class Keepalive : MessagePlaintext()
+    /**
+     * [stopped]: sent only while we aren't sharing with the peer, the ts of the stop in force
+     * (§5.7.2), which restates it so a lost StoppedSharing doesn't leave the pin showing. null: no
+     * statement about sharing (we're sharing, or have no stop to restate).
+     */
+    data class Keepalive(val stopped: Long? = null) : MessagePlaintext()
 
     data class StoppedSharing(val ts: Long) : MessagePlaintext()
 }

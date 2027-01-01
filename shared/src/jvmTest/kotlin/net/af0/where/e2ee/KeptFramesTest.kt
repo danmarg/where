@@ -250,7 +250,7 @@ class KeptFramesTest {
         }
 
     @Test
-    fun `removing a friend keeps its kept frame so the farewell can still be followed`() =
+    fun `removing a friend keeps its transition frame and the farewell, and both recover`() =
         runTest {
             val p = pair()
             p.warmUp()
@@ -259,10 +259,13 @@ class KeptFramesTest {
             p.alice.removeFriend(p.id)
             p.alice.processOrphanedOutboxes()
             assertNull(p.aliceStore.getFriend(p.id))
-            assertEquals(kept.message.msgId, p.aliceStore.getDeliveredKeptFrames().single().message.msgId)
+            // The transition frame, then the farewell, in the order kept.
+            val afterRemoval = p.aliceStore.getDeliveredKeptFrames().map { it.message.msgId }
+            assertEquals(2, afterRemoval.size)
+            assertEquals(kept.message.msgId, afterRemoval[0])
 
-            // The store loses the transition frame; the farewell (on the new token) survives.
-            p.server.restore { token, payload -> token == kept.message.token && payload.msgId == kept.message.msgId }
+            // The store loses both: the transition frame and the farewell on the token it announces.
+            p.server.restore { _, payload -> payload.msgId in afterRemoval }
             // The generation change is only seen on a response, so Alice's app has to talk to the
             // server: here an open invite's poll (other friends' polls would do the same).
             p.aliceStore.createInvite("Alice")
@@ -271,6 +274,63 @@ class KeptFramesTest {
             p.bob.poll()
             p.bob.poll()
             assertNotNull(p.bobStore.getFriend(p.id)!!.stoppedAtTs, "Bob sees Alice's farewell")
+        }
+
+    @Test
+    fun `a StoppedSharing the store lost is restated by the next Keepalive`() =
+        runTest {
+            val p = pair()
+            p.warmUp()
+            p.alice.share(10.0)
+            clock.advanceSeconds(30)
+            p.bob.poll()
+            assertEquals(10.0, p.bobStore.getFriend(p.id)!!.lastLat)
+            // Alice stops sharing with Bob; the store then loses the stop, and nothing else says so.
+            p.alice.sendStoppedSharingToFriend(p.id)
+            p.server.restore(newGeneration = false) { _, _ -> true }
+            p.bob.poll()
+            assertNull(p.bobStore.getFriend(p.id)!!.stoppedAtTs, "the stop was lost")
+
+            // Her next Keepalive to him (he's paused on her side) restates it.
+            clock.advanceSeconds(UNRESPONSIVE_SEND_INTERVAL_SECONDS)
+            p.alice.poll(pausedFriendIds = setOf(p.id))
+            p.bob.poll()
+            assertNotNull(p.bobStore.getFriend(p.id)!!.stoppedAtTs, "the Keepalive carried the stop")
+
+            // Sharing again: the Location clears it, and a later restatement of the old stop (as a
+            // Keepalive decided before the resume would be) doesn't override it.
+            val oldStop = p.bobStore.getFriend(p.id)!!.stoppedAtTs!!
+            clock.advanceSeconds(30)
+            p.alice.share(11.0)
+            p.bob.poll()
+            assertNull(p.bobStore.getFriend(p.id)!!.stoppedAtTs)
+            p.aliceStore.encryptAndAdvance(p.id, MessagePlaintext.Keepalive(stopped = oldStop))
+            p.alice.syncNow()
+            p.bob.poll()
+            assertNull(p.bobStore.getFriend(p.id)!!.stoppedAtTs, "a restated stop never beats a later Location")
+            assertEquals(11.0, p.bobStore.getFriend(p.id)!!.lastLat)
+        }
+
+    @Test
+    fun `a restated stop doesn't move a stop that arrived, and a Keepalive while sharing restates nothing`() =
+        runTest {
+            val p = pair()
+            p.warmUp()
+            // While sharing, the backstop Keepalive carries no stop.
+            clock.advanceSeconds(AUTOMATED_KEEPALIVE_BACKSTOP_SECONDS)
+            p.alice.poll()
+            p.bob.poll()
+            assertNull(p.bobStore.getFriend(p.id)!!.stoppedAtTs)
+
+            p.alice.sendStoppedSharingToFriend(p.id)
+            p.bob.poll()
+            val stoppedAt = assertNotNull(p.bobStore.getFriend(p.id)!!.stoppedAtTs)
+            repeat(3) {
+                clock.advanceSeconds(UNRESPONSIVE_SEND_INTERVAL_SECONDS)
+                p.alice.poll(pausedFriendIds = setOf(p.id))
+                p.bob.poll()
+            }
+            assertEquals(stoppedAt, p.bobStore.getFriend(p.id)!!.stoppedAtTs, "Keepalives don't re-date the stop")
         }
 
     @Test

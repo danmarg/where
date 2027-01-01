@@ -372,7 +372,9 @@ class E2eeManager(
                 else -> {
                     if (farewell != null) {
                         try {
-                            encryptToOutbox(id, entry, metadata, farewell)
+                            // Kept (§5.4.6): nothing follows it, so a store that loses it
+                            // leaves the friend showing our last pin for good.
+                            encryptToOutbox(id, entry, metadata, farewell, keep = true)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -400,6 +402,7 @@ class E2eeManager(
         entry: FriendEntry,
         metadata: E2eeStore.MetadataScope,
         payload: MessagePlaintext,
+        keep: Boolean = false,
     ): Pair<FriendEntry, EncryptedMessagePayload> {
         val step =
             ProtocolCore.step(
@@ -439,7 +442,7 @@ class E2eeManager(
             token = outboxMsg.token,
             payloadBlob = E2eeStore.json.encodeToString(MailboxPayload.serializer(), outboxMsg.payload).encodeToByteArray(),
             createdAt = outboxMsg.createdAt,
-            keep = put.keep,
+            keep = keep || put.keep,
         )
 
         return updatedEntry to message
@@ -591,6 +594,9 @@ class E2eeManager(
                     LocationPlaintext(lat = it.lat, lng = it.lng, acc = it.acc, ts = clampTs(it.ts), stationary = it.stationary)
                 }
             val stoppedSharingTs = delivered.filterIsInstance<MessagePlaintext.StoppedSharing>().maxOfOrNull { it.ts }?.let { clampTs(it) }
+            // A Keepalive restating the stop in force (§5.7.2): only ever after that stop, and
+            // dated no later than any Location sent since.
+            val restatedStopTs = delivered.mapNotNull { (it as? MessagePlaintext.Keepalive)?.stopped }.maxOrNull()?.let { clampTs(it) }
             // Newest by ts; on a tie the later frame wins (delivery order).
             val lastLocation = decryptedLocations.withIndex().maxWithOrNull(compareBy({ it.value.ts }, { it.index }))?.value
             val storedLastTs = entry.lastTs?.takeIf { it <= maxTs } ?: 0
@@ -609,8 +615,8 @@ class E2eeManager(
             // Within a stationary run we preserve the original "since" timestamp.
             val lastLocTs = lastLocation?.ts ?: Long.MIN_VALUE
             val stopTs = stoppedSharingTs ?: Long.MIN_VALUE
-            val newStationarySinceTs: Long?
-            val newStoppedAtTs: Long?
+            var newStationarySinceTs: Long?
+            var newStoppedAtTs: Long?
             when {
                 lastLocation == null && stoppedSharingTs == null -> {
                     newStationarySinceTs = entry.stationarySinceTs
@@ -629,6 +635,18 @@ class E2eeManager(
                             null
                         }
                 }
+            }
+            // A restated stop only fills in a StoppedSharing that never arrived: it applies when
+            // the peer isn't already shown as stopped and it is later than every Location we have
+            // from them (a Location sent after it is dated at or after it, and wins the tie). It
+            // never moves an existing stop's time, so a stop that did arrive keeps its own.
+            val latestLocationTs = maxOf(lastLocation?.ts ?: Long.MIN_VALUE, entry.lastTs?.takeIf { it <= maxTs } ?: Long.MIN_VALUE)
+            val applyRestatedStop =
+                restatedStopTs != null && newStoppedAtTs == null &&
+                    latestLocationTs != Long.MIN_VALUE && restatedStopTs > latestLocationTs
+            if (applyRestatedStop) {
+                newStationarySinceTs = null
+                newStoppedAtTs = restatedStopTs
             }
 
             val updatedEntry =

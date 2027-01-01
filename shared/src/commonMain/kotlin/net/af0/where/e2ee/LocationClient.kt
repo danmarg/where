@@ -275,6 +275,18 @@ open class LocationClient(
         }
     }
 
+    // The stop in force for a Keepalive to restate (§5.7.2), or null if our latest sharing message
+    // to them is a Location (sharing came back on since the caller's pause check) or no stop has
+    // been dated. Not a new stop and not re-dated: the stop's own ts is after every Location sent
+    // before it, and every Location decided since is dated at or after it (locationTs), where a
+    // Location wins the tie, so a Keepalive queued on either side of a resume can't override it.
+    // After a restart the stop's ts is seeded from lastSentTs, which is no earlier than it.
+    private suspend fun restatedStopTs(friendId: String): Long? =
+        sharingOrderMutex.withLock {
+            if (friendId in locationIsLatest) return@withLock null
+            sharingTsLocked(friendId).stop.takeIf { it != Long.MIN_VALUE }
+        }
+
     // Holding sharingOrderMutex.
     private fun stopIssuedSinceLocked(
         friendId: String,
@@ -760,7 +772,10 @@ open class LocationClient(
 
                 if (dueForAutomatedKeepalive) {
                     try {
-                        sendMessageToFriendInternal(friendId, MessagePlaintext.Keepalive())
+                        // Not sharing with them: restate the stop in force, so a lost
+                        // StoppedSharing doesn't leave our last pin showing (§5.7.2).
+                        val stopped = if (isPaused) restatedStopTs(friendId) else null
+                        sendMessageToFriendInternal(friendId, MessagePlaintext.Keepalive(stopped = stopped))
                     } catch (e: Exception) {
                         // Ignore
                     }

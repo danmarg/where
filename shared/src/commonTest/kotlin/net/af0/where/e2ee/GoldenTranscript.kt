@@ -88,7 +88,8 @@ object GoldenTranscript {
             Scripted(ALICE) { r -> ProtocolCore.Event.Receive(r.recvToken(ALICE), listOf(r.put(7).body())) },
             Scripted(ALICE) { r -> ProtocolCore.Event.Receive(r.recvToken(ALICE), listOf(r.put(8).body())) },
             Scripted(ALICE) { ProtocolCore.Event.Send(MessagePlaintext.StoppedSharing(ts = T0 + 11)) },
-            Scripted(ALICE) { ProtocolCore.Event.Send(MessagePlaintext.Keepalive()) },
+            // While not sharing, a Keepalive restates the stop in force (§5.7.2).
+            Scripted(ALICE) { ProtocolCore.Event.Send(MessagePlaintext.Keepalive(stopped = T0 + 11)) },
             Scripted(BOB) { r -> ProtocolCore.Event.Receive(r.recvToken(BOB), listOf(r.put(11).body())) },
             Scripted(BOB) { r -> ProtocolCore.Event.Receive(r.recvToken(BOB), listOf(r.put(12).body())) },
             // Out of order: Alice reads Bob's third frame before his second (a skipped key), then
