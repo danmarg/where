@@ -52,6 +52,9 @@ export MAESTRO_DEVICE=$SIM
 # rejected every ISO 8601 date tried for a fixed one.)
 xcrun simctl status_bar "$SIM" override --time 9:41 --dataNetwork wifi --wifiMode active --wifiBars 3 \
   --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100
+# No slide-to-type introduction, which otherwise covers an iPhone's keyboard the first time.
+xcrun simctl spawn "$SIM" defaults write com.apple.keyboard.preferences \
+  DidShowContinuousPathIntroduction -bool true
 xcrun simctl location "$SIM" set 37.3894,-122.0819
 xcrun simctl install "$SIM" "$app"
 xcrun simctl privacy "$SIM" grant location-always "$BUNDLE"

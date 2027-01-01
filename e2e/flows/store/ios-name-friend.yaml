@@ -5,4 +5,10 @@ appId: net.af0.WhereApp
 - extendedWaitUntil:
     visible: "Name this contact"
     timeout: 90000
+# The keyboard's slide-to-type introduction, should the script's setting not have prevented it.
+- runFlow:
+    when:
+      visible: "Speed up your typing.*"
+    commands:
+      - tapOn: "Continue"
 - waitForAnimationToEnd

@@ -1,8 +1,12 @@
 # Tapping a friend closes the sheet and centers the map on them.
 appId: net.af0.WhereApp
 ---
-- tapOn: "Bob"
-- extendedWaitUntil:
-    notVisible: "Invite"
-    timeout: 10000
+# (The simulator sometimes drops a tap.)
+- retry:
+    maxRetries: 3
+    commands:
+      - tapOn: "Bob"
+      - extendedWaitUntil:
+          notVisible: "Invite"
+          timeout: 10000
 - waitForAnimationToEnd
