@@ -7,9 +7,19 @@ appId: net.af0.where
 - extendedWaitUntil:
     visible: "Sharing"
     timeout: 60000
-- tapOn:
-    text: "[0-9]+"
-    rightOf: "You"
+- repeat:
+    times: 3
+    while:
+      notVisible: " ?Invite"
+    commands:
+      - tapOn:
+          text: "[0-9]+"
+          rightOf: "You"
+          optional: true
+      - extendedWaitUntil:
+          visible: " ?Invite"
+          timeout: 20000
+          optional: true
 - extendedWaitUntil:
     visible: "Bob"
     timeout: 15000

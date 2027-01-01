@@ -2,15 +2,38 @@
 appId: net.af0.where
 ---
 - runFlow: ../android/launch.yaml
+# Taps are retried until they've had their effect, here and in the other Android flows: a slow
+# emulator sometimes drops one.
 # The friends button: the friend count, next to "You".
-- tapOn:
-    text: "[0-9]+"
-    rightOf: "You"
+- repeat:
+    times: 3
+    while:
+      notVisible: " ?Invite"
+    commands:
+      - tapOn:
+          text: "[0-9]+"
+          rightOf: "You"
+          optional: true
+      - extendedWaitUntil:
+          visible: " ?Invite"
+          timeout: 20000
+          optional: true
 - extendedWaitUntil:
     visible: " ?Invite"
     timeout: 10000
 # The button's text is " Invite" (a space after its icon).
-- tapOn: " ?Invite"
+- repeat:
+    times: 3
+    while:
+      notVisible: "Invite a Friend"
+    commands:
+      - tapOn:
+          text: " ?Invite"
+          optional: true
+      - extendedWaitUntil:
+          visible: "Invite a Friend"
+          timeout: 20000
+          optional: true
 - extendedWaitUntil:
     visible: "Invite a Friend"
     timeout: 30000

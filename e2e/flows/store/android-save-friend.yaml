@@ -1,6 +1,17 @@
 appId: net.af0.where
 ---
-- tapOn: "Save"
+- repeat:
+    times: 3
+    while:
+      visible: "Name this contact"
+    commands:
+      - tapOn:
+          text: "Save"
+          optional: true
+      - extendedWaitUntil:
+          notVisible: "Name this contact"
+          timeout: 20000
+          optional: true
 - extendedWaitUntil:
     notVisible: "Name this contact"
     timeout: 10000
