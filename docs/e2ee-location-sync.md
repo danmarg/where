@@ -90,6 +90,8 @@ Metadata leakage is a first-class concern for this protocol, not a footnote. The
 - **Compromised server:** Metadata is less important than ciphertext recovery, but timing analysis can still reveal movement patterns. Payload padding (§7.4) is a mandatory baseline; cover traffic is optional.
 - **Passive network attacker:** TLS at the transport layer (§10.3) hides metadata from the network. The server still observes everything above.
 
+**Kept frames.** A server can make clients re-PUT their kept frames (§5.4.6) whenever it likes, by changing its store generation. A re-PUT repeats a message the server has already seen, but it marks that message as the first of an epoch (or a `KeyExchangeInit`). An honest-but-curious server can largely infer this anyway, from a sender's posts moving to a new token.
+
 **Retention.** What a later compromise of the server's store (a breach, a legal demand, a leaked credential) exposes is bounded by what it keeps (§10.2). Unread session frames are kept for `MAILBOX_RETENTION_SECONDS` (90 days), any other payload (a `KeyExchangeInit`, or anything unrecognized) for 7 days, and all are deleted once read; one dedup record per post (routing token, `msgId`, and an expiry that gives the post time) is kept for 7 days, read or not. So the lasting record of all traffic covers a week, and the 90 days only cover traffic nobody has read yet. Request logs carry neither tokens nor client IPs. A server observed live sees all of this regardless of retention.
 
 For threat models that include a metadata-analyzing server, the mitigations in §7.4 are the appropriate countermeasures. This document uses "honest-but-curious server" to mean a server that does not forge or modify ciphertexts, but may perform unlimited metadata analysis.
@@ -110,7 +112,7 @@ Across-epoch replay protection comes from header-key rotation: the recipient ret
 To ensure robustness against network failures, the protocol employs **Server-side Idempotency** and **Client-side Write Ahead Logging (WAL)**:
 - **Unique Message IDs:** Every message (encrypted frame or handshake) includes a unique `msg_id` (derived from the ciphertext or public key).
 - **Idempotent POST:** Clients use `PUT /inbox/{token}/{msgId}` to post messages. The server tracks received IDs and treats duplicate attempts for the same `msgId` as a no-op success.
-- **Outbox WAL:** Clients durably persist outgoing messages in a per-friend **outbox** before any network attempt. Messages are only removed from the outbox after the server returns a success code. This allows for reliable recovery and retry after app crashes or network timeouts.
+- **Outbox WAL:** Clients durably persist outgoing messages in a per-friend **outbox** before any network attempt. Messages are only removed from the outbox after the server returns a success code (a transition message or `KeyExchangeInit` is kept past that, §5.4.6). This allows for reliable recovery and retry after app crashes or network timeouts.
 
 ### 2.3 What This Protocol Does NOT Protect Against
 
@@ -474,14 +476,17 @@ A server acknowledges a PUT only once it has stored it durably (§10.2), but a s
 - **A transition message** (§5.4.1). The receiver learns the sender's new token only by reading it, so without it the receiver never sees another message from the sender, and that direction of the session is dead until a re-pair.
 - **A `KeyExchangeInit`** (§4.4). Without it the inviter never pairs, and the scanner's later frames go to a mailbox nobody polls.
 
-The sender can't notice either loss, because its outbox (§5.4.5) forgets a message once the server acknowledges it. So a sender keeps a copy of these two kinds of message past delivery:
+The sender can't notice either loss, because its outbox (the Outbox WAL, §2.2; §5.4.3) forgets a message once the server acknowledges it. So a sender keeps a copy of these two kinds of message past delivery:
 
 1. **What is kept.** The transition message of each sending epoch, except the responder's bootstrap epoch (`prev_send_token == send_token`, §5.4.3), where the first message isn't a transition. And a scanner's `KeyExchangeInit`. A kept copy is the outbox row itself (token and ciphertext, no keys), written in the same transaction as the outbox row and marked delivered, rather than deleted, when the server acknowledges it. Delivered copies are not part of the outbox for anything else: they don't block new messages, and they aren't posted again by the normal outbox flush.
 2. **When it is released.**
    - A kept transition message goes at send-side retirement (§5.4.3), in the same transaction, because retirement is exactly the proof that the peer read it. So a sender holds at most one per session: it starts a new epoch only after reading the peer's new DH key, which retires the previous one.
    - A kept `KeyExchangeInit` goes when the scanner first authenticates a frame from the inviter, or once the inviter can no longer be holding the invite (`expires_at` + 600 s, §4.2, or 48 h after the scan for an invite without `expires_at`).
    - Removing a friend deletes its kept copies.
-3. **When it is posted again.** A sender MAY re-PUT a kept copy at any time, with the same `msgId`. It MUST re-PUT it when the server reports a different store generation (§10.2) from the one that came with the copy's last successful PUT, and it does this before posting anything else to that peer, so the copy stays ahead of later messages for the same token (§5.4.3). A re-PUT changes nothing on the receiving side:
+   - A copy older than `MAILBOX_RETENTION_SECONDS` goes too. The server would have expired the original by then, so re-PUTting it would bring back a message past retention (§10.2), and a session that lost it that long ago needs a re-pair anyway.
+3. **When it is posted again.** A sender MAY re-PUT a kept copy at any time, with the same `msgId`. It MUST re-PUT it when a successful (2xx) mailbox response reports a different store generation (§10.2) from the one stored with the copy, and then stores the new one. The stored value is whatever the copy's last successful PUT returned, and "no header" counts as a value: a copy stored under a generation re-PUTs when a response arrives without one (a rollback to a server that predates generations), and a copy stored without one re-PUTs once when the server starts sending it. Non-2xx responses are ignored, since a proxy in front of the server may answer them without the header.
+
+   Order doesn't matter. Nothing is posted to a kept copy's token after the copy: the rest of its epoch goes to the new send token, and the next transition message needs the peer's next DH key, whose arrival retires the copy. So a re-PUT landing after newer messages can't change what the receiver reads, or in what order. A re-PUT changes nothing on the receiving side:
    - If the store still holds the message or its dedup record, the PUT is a no-op.
    - If the store lost both, the PUT queues it again. The receiver reads it as if it were new, ratchets to the new token (§5.4.2), and treats any other lost messages as a gap (§5.3).
    - If the receiver already read it, the copy lands on a token the receiver no longer polls (§5.4.2), and expires.
