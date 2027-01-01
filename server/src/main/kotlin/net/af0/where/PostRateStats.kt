@@ -1,7 +1,6 @@
 package net.af0.where
 
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -24,11 +23,14 @@ import java.util.concurrent.atomic.AtomicLong
  */
 class PostRateStats(
     private val maxKeys: Int = MAX_KEYS,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
-    private val perToken = ConcurrentHashMap<String, AtomicInteger>()
-    private val perIp = ConcurrentHashMap<String, AtomicInteger>()
+    private val perToken = ConcurrentHashMap<String, Int>()
+    private val perIp = ConcurrentHashMap<String, Int>()
     private val sessionFrames = AtomicLong()
     private val otherPosts = AtomicLong()
+    private val duplicates = AtomicLong()
+    private val windowStart = AtomicLong(clock())
 
     // Posts from keys that arrived after a map was full: counted in the totals, not the histogram.
     private val untrackedTokens = AtomicLong()
@@ -44,43 +46,57 @@ class PostRateStats(
         if (!bump(perIp, ip)) untrackedIps.incrementAndGet()
     }
 
+    /** A retry of a msgId the store already has: counted apart, in no histogram. */
+    fun recordDuplicate() {
+        duplicates.incrementAndGet()
+    }
+
     // The size check isn't atomic with the insert, so a burst can overshoot maxKeys a little;
     // the bound only needs to stop a flood of random tokens from growing the map without limit.
+    // The increment runs inside merge, atomically with drain's remove, so no post is lost to a
+    // counter the map no longer holds.
     private fun bump(
-        map: ConcurrentHashMap<String, AtomicInteger>,
+        map: ConcurrentHashMap<String, Int>,
         key: String,
     ): Boolean {
-        val counter = map[key] ?: if (map.size >= maxKeys) return false else map.computeIfAbsent(key) { AtomicInteger() }
-        counter.incrementAndGet()
+        if (map.size >= maxKeys && !map.containsKey(key)) return false
+        map.merge(key, 1, Int::plus)
         return true
     }
 
     /** The counts since the last call, then starts a new window. */
     fun snapshotAndReset(): Snapshot {
+        val now = clock()
         val tokenCounts = drain(perToken)
         val ipCounts = drain(perIp)
         return Snapshot(
+            windowMs = now - windowStart.getAndSet(now),
             sessionFrames = sessionFrames.getAndSet(0),
             otherPosts = otherPosts.getAndSet(0),
+            duplicates = duplicates.getAndSet(0),
             tokens = Histogram.of(tokenCounts, untrackedTokens.getAndSet(0)),
             ips = Histogram.of(ipCounts, untrackedIps.getAndSet(0)),
         )
     }
 
     // Removes each key as it's read, so a post racing the snapshot lands in this window or the next,
-    // never neither.
-    private fun drain(map: ConcurrentHashMap<String, AtomicInteger>): List<Int> = map.keys.mapNotNull { key -> map.remove(key)?.get() }
+    // never neither (bump's merge is atomic with the remove). The totals are separate counters, so
+    // at a window edge they can disagree with the histograms by a post or two.
+    private fun drain(map: ConcurrentHashMap<String, Int>): List<Int> = map.keys.mapNotNull { key -> map.remove(key) }
 
     data class Snapshot(
+        /** How long the window ran: an hour, or less when the server stopped partway. */
+        val windowMs: Long,
         val sessionFrames: Long,
         val otherPosts: Long,
+        val duplicates: Long,
         val tokens: Histogram,
         val ips: Histogram,
     ) {
         /** One log line: no token, IP or msgId, only counts. */
-        fun format(windowLabel: String): String =
-            "Post rates over $windowLabel: posts=${sessionFrames + otherPosts} " +
-                "(session frames $sessionFrames, other $otherPosts); " +
+        fun format(): String =
+            "Post rates over the last ${windowMs / 60_000} min: posts=${sessionFrames + otherPosts} " +
+                "(session frames $sessionFrames, other $otherPosts), duplicates=$duplicates; " +
                 "per token: ${tokens.format()}; per IP: ${ips.format()}"
     }
 

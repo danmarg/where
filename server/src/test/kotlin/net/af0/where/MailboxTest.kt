@@ -47,6 +47,16 @@ class MailboxTest {
     // ---------------------------------------------------------------------------
 
     @Test
+    fun `postResult tells a stored post from a retried msgId`() {
+        val state = InMemoryMailboxState()
+        assertEquals(PostResult.STORED, state.postResult("tok", JsonPrimitive("hello"), "msg-1"))
+        assertEquals(PostResult.DUPLICATE, state.postResult("tok", JsonPrimitive("hello"), "msg-1"))
+        assertTrue(state.deleteById("tok", "msg-1"))
+        assertEquals(PostResult.DUPLICATE, state.postResult("tok", JsonPrimitive("hello"), "msg-1"))
+        assertEquals(PostResult.STORED, state.postResult("tok", JsonPrimitive("hello"), "msg-2"))
+    }
+
+    @Test
     fun `PUT inbox returns 204`() {
         if (!isLocalhost()) return // Skip when running against production
         testApplication {
