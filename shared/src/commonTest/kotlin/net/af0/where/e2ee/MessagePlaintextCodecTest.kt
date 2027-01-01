@@ -46,6 +46,10 @@ class MessagePlaintextCodecTest {
             MessagePlaintext.Keepalive(),
             Session.decodeMessage("""{"type":"ka","stopped":"soon"}""".encodeToByteArray()),
         )
+        assertEquals(
+            MessagePlaintext.Keepalive(),
+            Session.decodeMessage("""{"type":"ka","stopped":"1234"}""".encodeToByteArray()),
+        )
     }
 
     @Test

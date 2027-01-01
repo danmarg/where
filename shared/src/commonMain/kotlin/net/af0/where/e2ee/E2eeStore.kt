@@ -303,6 +303,8 @@ internal class E2eeStore(
         keepOutbox: Boolean,
     ) {
         database.friendsQueries.deleteFriend(friendId)
+        // No session, so no Keepalive will restate it.
+        database.stopsInForceQueries.clear(friendId)
         // Kept frames go with the outbox (§5.4.6): a removed friend's farewell may sit on a token
         // the peer learns only from a kept transition frame, so they stay while the outbox does.
         if (!keepOutbox) {
@@ -374,6 +376,9 @@ internal class E2eeStore(
         withStoreLock {
             deleteOutboxByFriendIdInternal(friendId)
         }
+
+    /** The stop in force to [friendId] (§5.7.2), or null if our latest sharing message to them is a Location or there is none. */
+    suspend fun getStopInForce(friendId: String): Long? = withStoreLock { database.stopsInForceQueries.get(friendId).executeAsOneOrNull() }
 
     internal fun deleteOutboxByFriendIdInternal(friendId: String) {
         database.transaction {
@@ -486,6 +491,12 @@ internal class E2eeStore(
 
         /** Releases [friendId]'s kept KeyExchangeInit (§5.4.6): the inviter has been heard from. */
         fun releaseKeptInit(friendId: String)
+
+        /** Records [ts] as the stop in force to [friendId] (§5.7.2), or clears it (null). */
+        fun setStopInForce(
+            friendId: String,
+            ts: Long?,
+        )
     }
 
     private data class ConsumedInvite(
@@ -544,6 +555,15 @@ internal class E2eeStore(
             queuedInitReleases.add(friendId)
         }
 
+        private val queuedStopsInForce = mutableListOf<Pair<String, Long?>>()
+
+        override fun setStopInForce(
+            friendId: String,
+            ts: Long?,
+        ) {
+            queuedStopsInForce.add(friendId to ts)
+        }
+
         private val queuedOutboxDeletes = mutableListOf<Pair<String, String>>()
 
         override fun deleteOutbox(
@@ -590,6 +610,9 @@ internal class E2eeStore(
                 database.keptFramesQueries.deleteByFriendIdAndToken(friendId, token)
             }
             queuedInitReleases.forEach { database.keptFramesQueries.deleteInitsForFriend(it) }
+            queuedStopsInForce.forEach { (friendId, ts) ->
+                if (ts == null) database.stopsInForceQueries.clear(friendId) else database.stopsInForceQueries.set(friendId, ts)
+            }
             queuedOutboxInserts.forEach { outbox ->
                 database.outboxQueries.insertOutbox(
                     msgId = outbox.msgId,

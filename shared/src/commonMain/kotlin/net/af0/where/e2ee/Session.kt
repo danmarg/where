@@ -494,8 +494,9 @@ object Session {
             val obj = Json.decodeFromString<JsonObject>(bytes.decodeToString())
             when (obj["type"]?.jsonPrimitive?.content) {
                 "loc" -> decodeLocation(obj) ?: MessagePlaintext.Keepalive()
-                // Lenient like "stop": a missing or invalid "stopped" is a plain Keepalive.
-                "ka" -> MessagePlaintext.Keepalive(stopped = (obj["stopped"] as? JsonPrimitive)?.longOrNull)
+                // Lenient like "stop": a missing or non-integer "stopped" (a string included) is a
+                // plain Keepalive.
+                "ka" -> MessagePlaintext.Keepalive(stopped = (obj["stopped"] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull)
                 "stop" -> {
                     // Lenient: a malformed "stop" missing/invalid ts degrades to a
                     // Keepalive instead of hard-failing the whole frame, matching

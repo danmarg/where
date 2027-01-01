@@ -1457,15 +1457,20 @@ data class ServerState(
     /** Where blocking store calls run (never the Netty event loop); injectable so tests can tell. */
     val storeDispatcher: CoroutineDispatcher = Dispatchers.IO,
     /**
-     * Sent as [STORE_GENERATION_HEADER] on every mailbox response (spec §10.2 item 4), or no header
-     * if null. The store's own [MailboxStore.generation], unless MAILBOX_STORE_GENERATION overrides
-     * it (an escape hatch for a recovery the store can't see; not needed for a DynamoDB restore).
-     * Every change makes every client re-PUT its kept frames (§5.4.6), which re-queues any whose
-     * dedup record has lapsed, so it must not change per process.
+     * From MAILBOX_STORE_GENERATION: replaces the store's own generation (an escape hatch for a
+     * recovery the store can't see; not needed for a DynamoDB restore). See [storeGeneration].
      */
-    val storeGeneration: String? =
-        System.getenv("MAILBOX_STORE_GENERATION")?.trim()?.takeIf { it.isNotEmpty() } ?: mailbox.generation,
-)
+    val storeGenerationOverride: String? = System.getenv("MAILBOX_STORE_GENERATION")?.trim()?.takeIf { it.isNotEmpty() },
+) {
+    /**
+     * Sent as [STORE_GENERATION_HEADER] on every mailbox response (spec §10.2 item 4), or no header
+     * if null: [storeGenerationOverride], else the store's own [MailboxStore.generation] (read
+     * here, so a copy with another store reports that store's). Every change makes every client
+     * re-PUT its kept frames (§5.4.6), which re-queues any whose dedup record has lapsed, so it
+     * must not change per process.
+     */
+    val storeGeneration: String? get() = storeGenerationOverride ?: mailbox.generation
+}
 
 /** Adds the store generation header, if there is one. */
 private fun ApplicationCall.storeGenerationHeader(state: ServerState) {

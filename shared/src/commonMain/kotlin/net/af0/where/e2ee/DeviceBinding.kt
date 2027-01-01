@@ -79,6 +79,7 @@ fun reconcileDeviceBinding(
             database.outboxQueries.deleteAll()
             database.owedStopsQueries.deleteAll()
             database.keptFramesQueries.deleteAll()
+            database.stopsInForceQueries.deleteAll()
             database.deviceBindingQueries.setMarker(marker)
             names
         }

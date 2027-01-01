@@ -187,6 +187,7 @@ class DeviceBindingTest {
         driver.execute(null, "DROP TABLE OwedStops", 0)
         driver.execute(null, "ALTER TABLE Friends DROP COLUMN lastLocationRecvTs", 0)
         driver.execute(null, "DROP TABLE KeptFrames", 0)
+        driver.execute(null, "DROP TABLE StopsInForce", 0)
 
         WhereDatabase.Schema.migrate(driver, 4, WhereDatabase.Schema.version)
 
@@ -203,6 +204,7 @@ class DeviceBindingTest {
         val driver = createTestSqlDriver()
         driver.execute(null, "ALTER TABLE Friends DROP COLUMN lastLocationRecvTs", 0)
         driver.execute(null, "DROP TABLE KeptFrames", 0)
+        driver.execute(null, "DROP TABLE StopsInForce", 0)
         driver.execute(
             null,
             "INSERT INTO Friends(id, name, sessionBlob, lastTs, lastRecvTs) VALUES ('f', 'Old', x'00', 42, 50)",
@@ -217,15 +219,17 @@ class DeviceBindingTest {
     }
 
     @Test
-    fun migrationFromVersion8AddsAnEmptyKeptFramesTable() {
+    fun migrationFromVersion8AddsEmptyKeptFramesAndStopsInForceTables() {
         val driver = createTestSqlDriver()
         driver.execute(null, "DROP TABLE KeptFrames", 0)
+        driver.execute(null, "DROP TABLE StopsInForce", 0)
         driver.execute(null, "INSERT INTO Outbox(msgId, friendId, token, payloadBlob, createdAt) VALUES ('m', 'f', 't', x'00', 1)", 0)
 
         WhereDatabase.Schema.migrate(driver, 8, WhereDatabase.Schema.version)
 
         val db = WhereDatabase(driver)
         assertTrue(db.keptFramesQueries.getDelivered().executeAsList().isEmpty())
+        assertNull(db.stopsInForceQueries.get("f").executeAsOneOrNull())
         // The queue itself is untouched: frames queued before the upgrade just aren't kept.
         assertEquals(1, db.outboxQueries.getOutboxForFriend("f").executeAsList().size)
     }

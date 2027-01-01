@@ -275,17 +275,13 @@ open class LocationClient(
         }
     }
 
-    // The stop in force for a Keepalive to restate (§5.7.2), or null if our latest sharing message
-    // to them is a Location (sharing came back on since the caller's pause check) or no stop has
-    // been dated. Not a new stop and not re-dated: the stop's own ts is after every Location sent
-    // before it, and every Location decided since is dated at or after it (locationTs), where a
-    // Location wins the tie, so a Keepalive queued on either side of a resume can't override it.
-    // After a restart the stop's ts is seeded from lastSentTs, which is no earlier than it.
-    private suspend fun restatedStopTs(friendId: String): Long? =
-        sharingOrderMutex.withLock {
-            if (friendId in locationIsLatest) return@withLock null
-            sharingTsLocked(friendId).stop.takeIf { it != Long.MIN_VALUE }
-        }
+    // The stop in force for a Keepalive to restate (§5.7.2): the ts of the latest stop queued to
+    // them, persisted with it, or null if a Location was queued after it (sharing came back on
+    // since the caller's pause check) or we never sent one. Not a new stop and not re-dated: the
+    // stop's own ts is after every Location sent before it, and every Location decided since is
+    // dated at or after it (locationTs), where a Location wins the tie, so a Keepalive queued on
+    // either side of a resume can't override it.
+    private suspend fun restatedStopTs(friendId: String): Long? = store.getStopInForce(friendId)
 
     // Holding sharingOrderMutex.
     private fun stopIssuedSinceLocked(
@@ -449,14 +445,16 @@ open class LocationClient(
      * Re-PUTs every kept frame (§5.4.6) whose last PUT reported a different store generation from
      * the latest successful response (§10.2 item 4): the store may have lost it since. A frame
      * the store kept is a dedup no-op; one it lost is queued again, so the peer can still follow
-     * the token rotation (or the pairing) it carries. Order doesn't matter: there's at most one
-     * kept frame per peer, and nothing is posted to its token after it.
+     * the token rotation (or the pairing, or the farewell) it carries. Order doesn't matter, though
+     * frames go in the order kept: nothing is posted to a kept frame's token after it, and a
+     * removed friend's farewell (its second kept frame) sits on the token its kept transition
+     * frame announces, which the peer reaches only through that frame.
      *
      * A frame whose re-PUT fails keeps its old generation, so the next poll retries it. A server
      * error (a full or rate-limited mailbox) skips just that frame; a network failure ends the
      * round, since the rest would fail the same way. Rounds don't overlap. A round works from a
      * snapshot, so it may re-PUT a frame released meanwhile: harmless, as a re-PUT of any kept
-     * frame is (a dedup no-op, or a copy on a token the peer no longer polls).
+     * frame is (a dedup no-op, a copy on a token the peer no longer polls, or a replay it acks).
      */
     internal suspend fun refreshKeptFrames() {
         val current = service.lastGeneration ?: return

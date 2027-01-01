@@ -291,11 +291,16 @@ class KeptFramesTest {
             p.bob.poll()
             assertNull(p.bobStore.getFriend(p.id)!!.stoppedAtTs, "the stop was lost")
 
-            // Her next Keepalive to him (he's paused on her side) restates it.
+            val stopTs = assertNotNull(p.aliceStore.getStopInForce(p.id))
+            // Her Keepalives to him (he's paused on her side) restate it: the stop's own ts, even
+            // from a Keepalive sent after another one and a restart of her app.
             clock.advanceSeconds(UNRESPONSIVE_SEND_INTERVAL_SECONDS)
             p.alice.poll(pausedFriendIds = setOf(p.id))
+            p.server.restore(newGeneration = false) { _, _ -> true }
+            clock.advanceSeconds(UNRESPONSIVE_SEND_INTERVAL_SECONDS)
+            LocationClient("http://localhost", p.aliceStore, p.server).poll(pausedFriendIds = setOf(p.id))
             p.bob.poll()
-            assertNotNull(p.bobStore.getFriend(p.id)!!.stoppedAtTs, "the Keepalive carried the stop")
+            assertEquals(stopTs, p.bobStore.getFriend(p.id)!!.stoppedAtTs, "the Keepalive carried the stop, undated")
 
             // Sharing again: the Location clears it, and a later restatement of the old stop (as a
             // Keepalive decided before the resume would be) doesn't override it.

@@ -444,6 +444,12 @@ class E2eeManager(
             createdAt = outboxMsg.createdAt,
             keep = keep || put.keep,
         )
+        // What a Keepalive restates (§5.7.2): the latest stop, until a Location follows it.
+        when (payload) {
+            is MessagePlaintext.StoppedSharing -> metadata.setStopInForce(friendId, payload.ts)
+            is MessagePlaintext.Location -> metadata.setStopInForce(friendId, null)
+            else -> {}
+        }
 
         return updatedEntry to message
     }
@@ -531,6 +537,9 @@ class E2eeManager(
     ) = persistence.setKeptFrameGeneration(friendId, msgId, generation)
 
     suspend fun pruneKeptFrames() = persistence.pruneKeptFrames(currentTimeMillis())
+
+    /** The ts of the stop in force to [friendId], for a Keepalive to restate (§5.7.2), or null. */
+    suspend fun getStopInForce(friendId: String): Long? = persistence.getStopInForce(friendId)
 
     suspend fun getOutbox(friendId: String): List<EncryptedOutboxMessage> = persistence.getOutbox(friendId)
 

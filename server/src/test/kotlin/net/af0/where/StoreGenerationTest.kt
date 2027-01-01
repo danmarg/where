@@ -11,7 +11,7 @@ import kotlin.test.assertNull
 class StoreGenerationTest {
     @Test
     fun `every mailbox response carries the state's store generation`() {
-        val state = ServerState(storeGeneration = "gen-1")
+        val state = ServerState(storeGenerationOverride = "gen-1")
         testApplication {
             application { module(state) }
             val put =
@@ -41,7 +41,14 @@ class StoreGenerationTest {
 
     @Test
     fun `without a configured generation there is no header`() {
-        val state = ServerState(storeGeneration = null)
+        // A store that tracks no generation.
+        val state =
+            ServerState(
+                mailbox =
+                    object : MailboxStore by InMemoryMailboxState() {
+                        override val generation: String? = null
+                    },
+            )
         testApplication {
             application { module(state) }
             assertNull(client.get("/inbox/tok").headers[STORE_GENERATION_HEADER])
