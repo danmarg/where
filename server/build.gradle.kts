@@ -36,3 +36,8 @@ dependencies {
     testImplementation(libs.testcontainers.core)
     testImplementation(kotlin("test"))
 }
+
+tasks.withType<Test>().configureEach {
+    // PrivacyPolicyFactsTest reads it, so a change to it must rerun the tests.
+    inputs.file("fly.toml")
+}

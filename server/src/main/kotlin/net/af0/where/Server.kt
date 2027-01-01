@@ -109,7 +109,7 @@ internal const val MAILBOX_TTL_MS = MAILBOX_RETENTION_SECONDS * 1000L
  * How long a message's dedup record is kept: only long enough for retries, since these records
  * (one per post, kept after the message is read) are the server's lasting traffic log (§2.1.1, §10.2).
  */
-private const val RECEIVED_IDS_TTL_MS = 7 * 24 * 60 * 60 * 1000L
+internal const val RECEIVED_IDS_TTL_MS = 7 * 24 * 60 * 60 * 1000L
 
 /**
  * How long an unread message other than a session frame is kept. A KeyExchangeInit only matters
@@ -225,6 +225,8 @@ internal class StripedLocks(stripes: Int = 256) {
     operator fun get(key: String): Any = locks[Math.floorMod(key.hashCode(), locks.size)]
 }
 
+enum class PostResult { STORED, DUPLICATE, REJECTED }
+
 interface MailboxStore : AutoCloseable {
     fun checkIpRateLimit(
         ip: String,
@@ -232,14 +234,22 @@ interface MailboxStore : AutoCloseable {
     ): Boolean
 
     /**
-     * Posts a [payload] to the inbox for [token].
-     * Returns true if successful, false if rate-limited or mailbox full.
+     * Posts a [payload] to the inbox for [token]: [PostResult.STORED] if it was queued,
+     * [PostResult.DUPLICATE] if [msgId] was already posted (an idempotent no-op that still counts
+     * as success), [PostResult.REJECTED] if rate-limited or the mailbox is full.
      */
+    fun postResult(
+        token: String,
+        payload: JsonElement,
+        msgId: String? = null,
+    ): PostResult
+
+    /** [postResult] as a success flag: true unless the post was rejected. */
     fun post(
         token: String,
         payload: JsonElement,
         msgId: String? = null,
-    ): Boolean
+    ): Boolean = postResult(token, payload, msgId) != PostResult.REJECTED
 
     /**
      * Drains up to 50 messages from the inbox for [token].
@@ -314,20 +324,20 @@ class InMemoryMailboxState(
         kind: RequestKind,
     ) = limiter.checkIp(ip, kind)
 
-    override fun post(
+    override fun postResult(
         token: String,
         payload: JsonElement,
         msgId: String?,
-    ): Boolean =
+    ): PostResult =
         synchronized(getLock(token)) {
             val now = clock()
 
             if (msgId != null) {
                 val seenUntil = receivedIds[token]?.get(msgId)
-                if (seenUntil != null && seenUntil > now) return true
+                if (seenUntil != null && seenUntil > now) return PostResult.DUPLICATE
             }
 
-            if (!limiter.checkPost(token)) return false
+            if (!limiter.checkPost(token)) return PostResult.REJECTED
 
             val queue = mailboxes.getOrPut(token) { ConcurrentLinkedQueue() }
             queue.removeIf { it.expiresAt <= now }
@@ -335,7 +345,7 @@ class InMemoryMailboxState(
             // message still queued must not queue it twice. Like DynamoMailboxState's conditional put.
             val alreadyQueued = msgId != null && queue.any { it.msgId == msgId }
             if (!alreadyQueued) {
-                if (queue.size >= MAX_QUEUE_DEPTH) return false
+                if (queue.size >= MAX_QUEUE_DEPTH) return PostResult.REJECTED
                 queue.add(MailboxEntry(payload, now + messageTtlMs(payload), msgId))
             }
             if (msgId != null) {
@@ -343,7 +353,7 @@ class InMemoryMailboxState(
                 ids.remove(msgId) // re-insert, so the map stays in expiry order
                 ids[msgId] = now + RECEIVED_IDS_TTL_MS
             }
-            return true
+            return if (alreadyQueued) PostResult.DUPLICATE else PostResult.STORED
         }
 
     override fun drain(token: String): List<JsonElement>? {
@@ -890,12 +900,12 @@ class DynamoMailboxState(
         kind: RequestKind,
     ) = limiter.checkIp(ip, kind)
 
-    override fun post(
+    override fun postResult(
         token: String,
         payload: JsonElement,
         msgId: String?,
-    ): Boolean {
-        if (!limiter.checkPost(token)) return false
+    ): PostResult {
+        if (!limiter.checkPost(token)) return PostResult.REJECTED
         synchronized(getLock(token)) {
             val now = clock()
             val expiresAt = (now + messageTtlMs(payload)) / 1000
@@ -914,7 +924,7 @@ class DynamoMailboxState(
                     // Already seen: idempotent no-op. Not checked against its expiresAt: a record
                     // past RECEIVED_IDS_TTL_MS that the TTL sweep hasn't removed yet (it can lag ~48 h)
                     // just dedups a little longer, which is safe (the message itself was posted).
-                    return true
+                    return PostResult.DUPLICATE
                 }
             }
 
@@ -928,9 +938,9 @@ class DynamoMailboxState(
                 // not a 429, like InMemoryMailboxState: restore the record and report success.
                 if (msgId != null && isQueued(token, msgId, now)) {
                     putReceivedId(token, msgId, receivedIdExpiresAt)
-                    return true
+                    return PostResult.DUPLICATE
                 }
-                return false
+                return PostResult.REJECTED
             }
 
             val messageItem =
@@ -990,7 +1000,9 @@ class DynamoMailboxState(
                             false
                         }
                     putReceivedId(token, msgId, receivedIdExpiresAt)
-                    if (!inserted) return true
+                    // Also reported for the SDK-retry case above, a first post whose first attempt
+                    // landed; the two can't be told apart, and that one is rare.
+                    if (!inserted) return PostResult.DUPLICATE
                 } else {
                     client.putItem(PutItemRequest.builder().tableName(messagesTable).item(messageItem).build())
                 }
@@ -1003,7 +1015,7 @@ class DynamoMailboxState(
                 noteWrite(token)
             }
             depthCounts.computeIfPresent(token) { _, cached -> cached.copy(count = depth + 1) }
-            return true
+            return PostResult.STORED
         }
     }
 
@@ -1461,6 +1473,8 @@ data class ServerState(
      * recovery the store can't see; not needed for a DynamoDB restore). See [storeGeneration].
      */
     val storeGenerationOverride: String? = System.getenv("MAILBOX_STORE_GENERATION")?.trim()?.takeIf { it.isNotEmpty() },
+    /** Per-token and per-IP post counts, logged hourly as histograms only (see [PostRateStats]). */
+    val postRates: PostRateStats = PostRateStats(),
 ) {
     /**
      * Sent as [STORE_GENERATION_HEADER] on every mailbox response (spec §10.2 item 4), or no header
@@ -1634,6 +1648,17 @@ fun Application.module(state: ServerState = ServerState()) {
         }
     }
 
+    launch(Dispatchers.Default) {
+        while (isActive) {
+            delay(PostRateStats.WINDOW_MS)
+            auditLog.info(state.postRates.snapshotAndReset().format())
+        }
+    }
+    // A deploy, crash-restart or idle auto-stop ends the window early; log what it counted so far.
+    monitor.subscribe(ApplicationStopping) {
+        auditLog.info(state.postRates.snapshotAndReset().format())
+    }
+
     if (state.healthcheckPingUrl != null) {
         val healthcheckClient =
             HttpClient(CIO) {
@@ -1684,8 +1709,16 @@ fun Application.module(state: ServerState = ServerState()) {
             if (payload !is JsonObject || !payload.containsKey("type")) {
                 return@put call.respond(HttpStatusCode.BadRequest)
             }
-            val accepted = withContext(state.storeDispatcher) { state.mailbox.post(token, payload, msgId) }
-            if (!accepted) return@put call.respond(HttpStatusCode.TooManyRequests)
+            val result = withContext(state.storeDispatcher) { state.mailbox.postResult(token, payload, msgId) }
+            if (result == PostResult.REJECTED) return@put call.respond(HttpStatusCode.TooManyRequests)
+            // A retry of a msgId already stored is how often the network fails, not how often the
+            // client sends, so it's counted apart from the posts.
+            if (result == PostResult.DUPLICATE) {
+                state.postRates.recordDuplicate()
+            } else {
+                val type = (payload["type"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                state.postRates.record(token, ip, sessionFrame = type == SESSION_FRAME_TYPE)
+            }
             call.respond(HttpStatusCode.NoContent)
         }
 

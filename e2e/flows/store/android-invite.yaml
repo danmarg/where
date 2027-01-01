@@ -1,0 +1,59 @@
+# Store screenshots (e2e/android-store-screenshots.sh): the invite sheet, with the user's name in it.
+appId: net.af0.where
+---
+- runFlow: ../android/launch.yaml
+# Taps are retried until they've had their effect, here and in the other Android flows: a slow
+# emulator sometimes drops one.
+# The friends button: the friend count, next to "You".
+- repeat:
+    times: 3
+    while:
+      notVisible: " ?Invite"
+    commands:
+      - tapOn:
+          text: "[0-9]+"
+          rightOf: "You"
+          optional: true
+      - extendedWaitUntil:
+          visible: " ?Invite"
+          timeout: 20000
+          optional: true
+- extendedWaitUntil:
+    visible: " ?Invite"
+    timeout: 10000
+# The button's text is " Invite" (a space after its icon).
+- repeat:
+    times: 3
+    while:
+      notVisible: "Invite a Friend"
+    commands:
+      - tapOn:
+          text: " ?Invite"
+          optional: true
+      - extendedWaitUntil:
+          visible: "Invite a Friend"
+          timeout: 20000
+          optional: true
+- extendedWaitUntil:
+    visible: "Invite a Friend"
+    timeout: 30000
+- tapOn: "Your Name"
+- inputText: "Alice"
+- hideKeyboard
+- waitForAnimationToEnd
+# It opens half expanded, with the QR code and buttons cut off. Dragged up slowly: with Google
+# Maps behind it, the tablet emulator takes up to 2 s a frame, and the sheet drops back after a
+# swipe shorter than that.
+- repeat:
+    times: 3
+    while:
+      notVisible: "Share Link"
+    commands:
+      - swipe:
+          start: 50%, 90%
+          end: 50%, 10%
+          duration: 5000
+      - waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: "Share Link"
+    timeout: 20000

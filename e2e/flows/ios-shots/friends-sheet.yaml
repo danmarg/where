@@ -1,0 +1,11 @@
+# Screenshots of the map and the Friends sheet (see e2e/ios-screenshots.sh).
+appId: net.af0.WhereApp
+---
+- launchApp
+- extendedWaitUntil:
+    visible:
+      id: "person.2.fill"
+    timeout: 30000
+- takeScreenshot: 01-map
+- runFlow: open-friends-sheet.yaml
+- takeScreenshot: 02-friends-sheet

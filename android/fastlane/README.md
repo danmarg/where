@@ -39,13 +39,21 @@ Build a release AAB (requires signing env vars)
 
 Build the release AAB and upload to Google Play (internal track)
 
+### android upload_screenshots
+
+```sh
+[bundle exec] fastlane android upload_screenshots
+```
+
+Replace the Play listing's screenshots with play_metadata/en-US/images/ (from the Store screenshots workflow; see RELEASING.md)
+
 ### android release_github_binaries
 
 ```sh
 [bundle exec] fastlane android release_github_binaries
 ```
 
-Build signed standardGms (universal) + standardFdroid (per-ABI split) release APKs for the current versionName and publish them as assets on a GitHub Release tagged v<versionName>. The standardFdroid APKs are the signed reference binaries F-Droid's Reproducible Builds feature diffs its own build against (see the per-Build `binary:` fields in metadata/net.af0.where.yml upstream — one per ABI). Signing stays local — nothing here touches GitHub Actions or CI secrets. Run this after committing the versionName/versionCode bump (e.g. from deploy) so HEAD is the exact commit you want the tag to point at. Requires signing env vars and an authenticated `gh` CLI.
+Build signed standardGms (universal) + standardFdroid (per-ABI split) release APKs for the current versionName and publish them as assets on a GitHub Release tagged v<versionName>. The standardFdroid APKs are the signed reference binaries F-Droid's Reproducible Builds feature diffs its own build against (see the per-Build `binary:` fields in metadata/net.af0.where.yml upstream — one per ABI). Signing stays local — nothing here touches GitHub Actions or CI secrets. Run this after committing the versionName/versionCode bump (e.g. from deploy); the APKs are built from a fresh clone of the commit the tag points at. Requires signing env vars and an authenticated `gh` CLI.
 
 ### android promote_to_closed
 
