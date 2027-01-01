@@ -711,6 +711,22 @@ class DynamoMailboxStateTest {
     }
 
     @Test
+    fun `generation is stable across instances and changes when a table is replaced`() {
+        val client = createDynamoDbClient("test", "test", "us-east-1", endpoint())
+        val suffix = "gen_" + java.util.UUID.randomUUID().toString().take(8)
+        val messages = "test_messages_$suffix"
+        val received = "test_received_$suffix"
+        val first = DynamoMailboxState(client, messagesTable = messages, receivedIdsTable = received).also { stores += it }
+        // A restart (or a second machine) on the same tables: same generation.
+        val second = DynamoMailboxState(client, messagesTable = messages, receivedIdsTable = received).also { stores += it }
+        assertEquals(first.generation, second.generation)
+        // A restore is a new table under the old name.
+        client.deleteTable { it.tableName(messages) }
+        val restored = DynamoMailboxState(client, messagesTable = messages, receivedIdsTable = received).also { stores += it }
+        assertTrue(restored.generation != first.generation, "generation must change when a table is replaced")
+    }
+
+    @Test
     fun `TTL is enabled on a pre-existing table that lacks it`() {
         val client = createDynamoDbClient("test", "test", "us-east-1", endpoint())
         val suffix = "preexisting_" + java.util.UUID.randomUUID().toString().take(8)

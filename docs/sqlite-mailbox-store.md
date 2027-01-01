@@ -186,17 +186,27 @@ change. (There's one small addition: see [Store generation](#store-generation).)
 
 The server returns a `Where-Store-Generation` response header on mailbox requests: an opaque value
 that changes whenever the store might have lost acknowledged writes.
-- **As built:** `MAILBOX_STORE_GENERATION` (a Fly secret), which the operator sets to a new value
-  (`openssl rand -hex 16`) with every restore, rollback or store move, and only then. Not a value
-  per boot: the machine auto-stops when idle, and each change makes every client re-PUT, which
-  re-queues frames whose dedup record has lapsed (spec §10.2 item 4). Not stored in the database
-  either: a restore would bring the old value back, which is exactly the case it has to catch.
-  The cutover (step 3) and any rollback (step 4) each set a new value.
-- **For SQLite, don't rely on the operator.** Forgetting to change the secret during a volume loss
-  would silently break friendships, the failure this exists to prevent. Derive the generation from
-  a marker file on the volume, outside the Litestream-replicated database: missing at boot (a new
-  volume, a restore) means generate a new value and write it; present (a restart, an auto-start)
-  means reuse it. Keep `MAILBOX_STORE_GENERATION` as an override for a rollback to DynamoDB.
+- **The store provides it, not the operator.** Forgetting to change a secret during a volume loss
+  would silently break friendships, the failure this exists to prevent. Not a value per boot
+  either: the machine auto-stops when idle, and each change makes every client re-PUT, which
+  re-queues frames whose dedup record has lapsed (spec §10.2 item 4). `MAILBOX_STORE_GENERATION`
+  stays only as a manual override.
+- **DynamoDB (as built):** a hash of the two tables' TableIds. Every DynamoDB restore creates a new
+  table, so it changes with a restore and with nothing else.
+- **SQLite:** a row in the database, rotated at boot (before serving) when either
+  - the database file was missing, so the entrypoint's `litestream restore -if-db-not-exists`
+    just restored it (the entrypoint tells the server, e.g. by an env var or a flag file), or
+  - a marker file on the volume, outside the replicated database, is missing (a new volume, or a
+    database copied in by hand).
+
+  Otherwise it is kept (a restart, an auto-start), and the marker is (re)written. A value kept only
+  in the data can't work on its own, because a restore brings the old value back with the data. So
+  the step that restores must rewrite it. Rotating when in doubt is cheap (one re-PUT per kept
+  copy, a few hundred writes), while missing a rotation silently breaks friendships. What this
+  doesn't catch is a backup restored by hand over a live database, so the runbook restores only by
+  deleting the database file and restarting.
+- **Cutover and rollback** need nothing extra: the value changes from DynamoDB's to SQLite's and
+  back, and clients compare with the last value they saw.
 - **Old clients:** ignore the header.
 - **What it is:** an HTTP API addition, not a protocol message change.
 
@@ -206,7 +216,7 @@ and gets an answer, just from a store that's missing some of its posts.
 
 ### Transition keep: the client change
 
-**Now specified in the protocol spec, §5.4.6 (kept frames) and §10.2 item 4 (store generation), which are normative where this section differs.** Since this section was written: removing a friend keeps its copies (the farewell may need them), the latest `StoppedSharing` is not kept (an accepted limitation), generations are compared only on 2xx responses, and copies past retention are released.
+**Now specified in the protocol spec, §5.4.6 (kept frames) and §10.2 item 4 (store generation), which are normative where this section differs.** Since this section was written: removing a friend keeps its copies (the farewell may need them), a removal farewell is kept too, other lost stops are restated by Keepalives (§5.7.2), generations are compared only on 2xx responses, and copies past retention are released.
 
 The design is Appendix A.1 of `docs/long-absence-recovery.md` ("Keep the transition frame alive
 until the peer has read it"), reviewed there and deferred because retention covered long absences.
@@ -416,7 +426,8 @@ Redis → DynamoDB move did.
      drain order, malformed payloads and acks.
    - Add a crash test that kills the process mid-transaction and reopens the database.
    - Build the image and open a database on it, to check the Alpine native library.
-   - Add the store-generation header; old clients ignore it.
+   - Add the store generation for SQLite (see [Store generation](#store-generation)): the
+     DynamoDB one and the header are already built; old clients ignore it.
 2. **Infrastructure, idle.**
    - Create the volume, and an R2 bucket (EU jurisdiction) with a token scoped to it.
    - Add Litestream to the image as the entrypoint wrapper.

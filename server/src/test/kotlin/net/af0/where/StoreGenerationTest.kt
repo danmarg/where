@@ -30,6 +30,16 @@ class StoreGenerationTest {
     }
 
     @Test
+    fun `by default the header is the store's own generation`() {
+        val mailbox = InMemoryMailboxState()
+        val state = ServerState(mailbox = mailbox)
+        testApplication {
+            application { module(state) }
+            assertEquals(mailbox.generation, client.get("/inbox/tok").headers[STORE_GENERATION_HEADER])
+        }
+    }
+
+    @Test
     fun `without a configured generation there is no header`() {
         val state = ServerState(storeGeneration = null)
         testApplication {

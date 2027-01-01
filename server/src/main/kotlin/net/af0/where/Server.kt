@@ -266,6 +266,15 @@ interface MailboxStore : AutoCloseable {
     /** Reclaim stale entries. No-op for implementations where the store handles expiry. */
     fun evict() {}
 
+    /**
+     * This store's generation (spec §10.2 item 4): a value that changes whenever the store is
+     * replaced by one that may lack acknowledged writes (a restore, a rollback, a move), and
+     * otherwise not, so clients can tell when to re-PUT their kept frames (§5.4.6). It must come
+     * from something the restore itself replaces, never a value kept in the data (a restore would
+     * bring the old value back). null: not tracked, no header.
+     */
+    val generation: String? get() = null
+
     override fun close() {}
 }
 
@@ -287,6 +296,9 @@ class InMemoryMailboxState(
     private val clock: () -> Long = System::currentTimeMillis,
 ) : MailboxStore {
     private val mailboxes = ConcurrentHashMap<String, ConcurrentLinkedQueue<MailboxEntry>>()
+
+    // Everything is lost when the process ends, so each instance is its own generation.
+    override val generation: String = java.util.UUID.randomUUID().toString()
 
     // token -> msgId -> when its dedup record expires (ms), oldest first; see RECEIVED_IDS_TTL_MS.
     // Each token's map is only touched under that token's lock.
@@ -610,9 +622,17 @@ class DynamoMailboxState(
     internal var throughputCapApplied = false
         private set
 
+    // DynamoDB restores (point-in-time or from a backup) always create a new table, with a new
+    // TableId, so the pair of ids changes exactly when either table was replaced; restarts,
+    // auto-starts and redeploys keep it. Writes acknowledged by DynamoDB are otherwise durable.
+    override val generation: String
+
     init {
-        ensureTable(messagesTable, withPostedAtIndex = true)
-        ensureTable(receivedIdsTable, withPostedAtIndex = false)
+        val messagesId = ensureTable(messagesTable, withPostedAtIndex = true)
+        val receivedIdsId = ensureTable(receivedIdsTable, withPostedAtIndex = false)
+        // Hashed to fit the header's 64 characters (spec §10.2 item 4).
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest("$messagesId\n$receivedIdsId".toByteArray())
+        generation = "ddb-" + digest.take(16).joinToString("") { "%02x".format(it) }
         if (onDemandCap() == null) {
             capLog.info("DynamoDB throughput cap: not configured; existing tables are left as they are")
         } else {
@@ -661,10 +681,11 @@ class DynamoMailboxState(
         capThread?.join(timeoutMs)
     }
 
+    /** Creates [tableName] if it is missing, and returns its TableId. */
     private fun ensureTable(
         tableName: String,
         withPostedAtIndex: Boolean,
-    ) {
+    ): String {
         val exists =
             try {
                 client.describeTable { it.tableName(tableName) }
@@ -676,6 +697,10 @@ class DynamoMailboxState(
         // Checked on every startup, not just after creation: a table created by hand, or by a
         // run that died before enabling TTL, would otherwise retain messages forever.
         ensureTtl(tableName)
+        // TableId, or (should a DynamoDB without it, like an old DynamoDB Local, leave it out) the
+        // ARN and creation time, which a restore also changes.
+        val table = client.describeTable { it.tableName(tableName) }.table()
+        return table.tableId() ?: "${table.tableArn()}@${table.creationDateTime()?.toEpochMilli()}"
     }
 
     /**
@@ -1433,13 +1458,13 @@ data class ServerState(
     val storeDispatcher: CoroutineDispatcher = Dispatchers.IO,
     /**
      * Sent as [STORE_GENERATION_HEADER] on every mailbox response (spec §10.2 item 4), or no header
-     * if null. From MAILBOX_STORE_GENERATION, which the operator changes (to any new value, e.g.
-     * `openssl rand -hex 16`) with every restore, rollback or move of the store, and only then:
-     * not per process, because the machine auto-stops and restarts when idle, and every change
-     * makes every client re-PUT its kept frames (§5.4.6), which re-queues any whose dedup record
-     * has lapsed.
+     * if null. The store's own [MailboxStore.generation], unless MAILBOX_STORE_GENERATION overrides
+     * it (an escape hatch for a recovery the store can't see; not needed for a DynamoDB restore).
+     * Every change makes every client re-PUT its kept frames (§5.4.6), which re-queues any whose
+     * dedup record has lapsed, so it must not change per process.
      */
-    val storeGeneration: String? = System.getenv("MAILBOX_STORE_GENERATION")?.trim()?.takeIf { it.isNotEmpty() },
+    val storeGeneration: String? =
+        System.getenv("MAILBOX_STORE_GENERATION")?.trim()?.takeIf { it.isNotEmpty() } ?: mailbox.generation,
 )
 
 /** Adds the store generation header, if there is one. */
