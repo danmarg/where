@@ -181,6 +181,11 @@ internal class E2eeStore(
                         is PersistenceAction.None -> {}
                     }
                     scope.applyToDb()
+                    // After the scope's writes: a farewell queued with the deletion records its stop as
+                    // in force, but with the session gone no Keepalive will restate it.
+                    if (action is PersistenceAction.Delete || action is PersistenceAction.DeleteKeepingOutbox) {
+                        database.stopsInForceQueries.clear(friendId)
+                    }
                 }
                 scope.applyToMemory()
             } catch (e: CancellationException) {
@@ -303,8 +308,6 @@ internal class E2eeStore(
         keepOutbox: Boolean,
     ) {
         database.friendsQueries.deleteFriend(friendId)
-        // No session, so no Keepalive will restate it.
-        database.stopsInForceQueries.clear(friendId)
         // Kept frames go with the outbox (§5.4.6): a removed friend's farewell may sit on a token
         // the peer learns only from a kept transition frame, so they stay while the outbox does.
         if (!keepOutbox) {

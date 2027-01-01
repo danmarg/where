@@ -32,7 +32,7 @@ class StoreGenerationTest {
     @Test
     fun `by default the header is the store's own generation`() {
         val mailbox = InMemoryMailboxState()
-        val state = ServerState(mailbox = mailbox)
+        val state = ServerState(mailbox = mailbox, storeGenerationOverride = null)
         testApplication {
             application { module(state) }
             assertEquals(mailbox.generation, client.get("/inbox/tok").headers[STORE_GENERATION_HEADER])
@@ -48,6 +48,7 @@ class StoreGenerationTest {
                     object : MailboxStore by InMemoryMailboxState() {
                         override val generation: String? = null
                     },
+                storeGenerationOverride = null,
             )
         testApplication {
             application { module(state) }

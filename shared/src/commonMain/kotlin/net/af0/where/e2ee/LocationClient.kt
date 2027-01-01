@@ -280,8 +280,13 @@ open class LocationClient(
     // since the caller's pause check) or we never sent one. Not a new stop and not re-dated: the
     // stop's own ts is after every Location sent before it, and every Location decided since is
     // dated at or after it (locationTs), where a Location wins the tie, so a Keepalive queued on
-    // either side of a resume can't override it.
-    private suspend fun restatedStopTs(friendId: String): Long? = store.getStopInForce(friendId)
+    // either side of a resume can't override it. (The receiver's strict comparison is what makes
+    // that hold; skipping it once a Location has been queued this run is just belt and braces.)
+    // A stop queued before StopsInForce existed isn't restated: its row was never written.
+    private suspend fun restatedStopTs(friendId: String): Long? {
+        if (sharingOrderMutex.withLock { friendId in locationIsLatest }) return null
+        return store.getStopInForce(friendId)
+    }
 
     // Holding sharingOrderMutex.
     private fun stopIssuedSinceLocked(

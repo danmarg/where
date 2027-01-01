@@ -102,10 +102,12 @@ class KeptFramesTest {
         val bob: LocationClient,
         val bobStore: E2eeManager,
         val id: String,
+        val aliceDriver: app.cash.sqldelight.db.SqlDriver,
     )
 
     private suspend fun pair(server: LossyServer = LossyServer()): Peers {
-        val aliceStore = testE2eeManager(createTestSqlDriver())
+        val aliceDriver = createTestSqlDriver()
+        val aliceStore = testE2eeManager(aliceDriver)
         val alice = LocationClient("http://localhost", aliceStore, server)
         val bobStore = testE2eeManager(createTestSqlDriver())
         val bob = LocationClient("http://localhost", bobStore, server)
@@ -114,7 +116,7 @@ class KeptFramesTest {
         bob.postKeyExchangeInit(bobEntry.id, qr, init)
         val pending = alice.pollPendingInvites()
         requireNotNull(aliceStore.processKeyExchangeInit(pending[0].payload, "Bob", pending[0].inviteEkPub))
-        return Peers(server, alice, aliceStore, bob, bobStore, bobEntry.id)
+        return Peers(server, alice, aliceStore, bob, bobStore, bobEntry.id, aliceDriver)
     }
 
     private suspend fun LocationClient.share(lat: Double) = sendLocation(lat, 0.0, stamp = sharingStamp())
@@ -296,9 +298,12 @@ class KeptFramesTest {
             // from a Keepalive sent after another one and a restart of her app.
             clock.advanceSeconds(UNRESPONSIVE_SEND_INTERVAL_SECONDS)
             p.alice.poll(pausedFriendIds = setOf(p.id))
+            // That one is lost too; then her app restarts, reloading everything from its database.
             p.server.restore(newGeneration = false) { _, _ -> true }
             clock.advanceSeconds(UNRESPONSIVE_SEND_INTERVAL_SECONDS)
-            LocationClient("http://localhost", p.aliceStore, p.server).poll(pausedFriendIds = setOf(p.id))
+            val aliceStore = testE2eeManager(p.aliceDriver)
+            val alice = LocationClient("http://localhost", aliceStore, p.server)
+            alice.poll(pausedFriendIds = setOf(p.id))
             p.bob.poll()
             assertEquals(stopTs, p.bobStore.getFriend(p.id)!!.stoppedAtTs, "the Keepalive carried the stop, undated")
 
@@ -306,11 +311,11 @@ class KeptFramesTest {
             // Keepalive decided before the resume would be) doesn't override it.
             val oldStop = p.bobStore.getFriend(p.id)!!.stoppedAtTs!!
             clock.advanceSeconds(30)
-            p.alice.share(11.0)
+            alice.share(11.0)
             p.bob.poll()
             assertNull(p.bobStore.getFriend(p.id)!!.stoppedAtTs)
-            p.aliceStore.encryptAndAdvance(p.id, MessagePlaintext.Keepalive(stopped = oldStop))
-            p.alice.syncNow()
+            aliceStore.encryptAndAdvance(p.id, MessagePlaintext.Keepalive(stopped = oldStop))
+            alice.syncNow()
             p.bob.poll()
             assertNull(p.bobStore.getFriend(p.id)!!.stoppedAtTs, "a restated stop never beats a later Location")
             assertEquals(11.0, p.bobStore.getFriend(p.id)!!.lastLat)

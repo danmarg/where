@@ -177,6 +177,9 @@ class ScheduleInterleavingPropertyTest {
                     // Every frame was one already decrypted.
                     expect(numbers.isEmpty() && after == before) { "${to.name}: replay of ${frames.map { it.number }} changed the session" }
                 }
+                // Stops and Keepalives carry no number to decrypt: one counts once it is processed
+                // (acked as delivered, not as a replay of one already counted).
+                for (f in frames) if (f.number in silent && f.payload.msgId in result.processedIds) to.decrypted.add(f.number)
                 if (!ackLost) server.removeAll { f -> f.token == before.recvToken.toHex() && f.payload.msgId in result.processedIds }
             }
 
@@ -383,7 +386,7 @@ class ScheduleInterleavingPropertyTest {
             expect(rounds < MAX_QUIESCE_ROUNDS) { "the network didn't settle in $MAX_QUIESCE_ROUNDS rounds" }
             for (p in listOf(alice, bob)) {
                 if (p.removedPeer) continue // it no longer reads anything
-                val missing = p.reachedServer - p.decrypted - silent
+                val missing = p.reachedServer - p.decrypted
                 expect(missing.isEmpty()) { "${p.name} never decrypted ${missing.sorted()} (decrypted ${p.decrypted.sorted()})" }
             }
             // Nothing is taken off an outbox unsent except what the server lost: a CancelPut that

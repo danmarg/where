@@ -160,6 +160,7 @@ class RemoveFriendTest {
 
             p.aliceClient.removeFriend(p.bobFriendId, pausedFriendIds = setOf(p.bobFriendId))
             assertEquals(1, p.aliceManager.getOrphanedOutbox().size, "the farewell restating the stop")
+            assertNull(p.aliceManager.getStopInForce(p.bobFriendId), "nothing left to restate once the session is gone")
             p.aliceClient.processOutboxes()
             assertTrue(p.aliceManager.getOrphanedOutbox().isEmpty())
             p.bobClient.poll()
