@@ -37,6 +37,7 @@ import kotlinx.serialization.json.put
 import net.af0.where.e2ee.EncryptedMessagePayload
 import net.af0.where.e2ee.MAILBOX_PAGE_LIMIT
 import net.af0.where.e2ee.MAILBOX_RETENTION_SECONDS
+import net.af0.where.e2ee.STORE_GENERATION_HEADER
 import org.slf4j.LoggerFactory
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider
@@ -82,6 +83,7 @@ import software.amazon.awssdk.services.dynamodb.model.WriteRequest
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.URI
+import java.security.SecureRandom
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -1430,7 +1432,16 @@ data class ServerState(
     val selfHealthUrl: String? = null,
     /** Where blocking store calls run (never the Netty event loop); injectable so tests can tell. */
     val storeDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /**
+     * Sent as [STORE_GENERATION_HEADER] on every mailbox response (spec §10.2 item 4). A fresh value
+     * per process: a restore, rollback or store move always comes with a restart, and a spurious
+     * change only costs clients a round of no-op re-PUTs of their kept frames (§5.4.6).
+     */
+    val storeGeneration: String = newStoreGeneration(),
 )
+
+/** 16 random bytes, hex: unguessable, so a generation can't be mistaken for an earlier one. */
+internal fun newStoreGeneration(): String = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
 
 /**
  * How often the process pings HEALTHCHECK_PING_URL (a Healthchecks.io-style dead-man's-switch
@@ -1611,6 +1622,7 @@ fun Application.module(state: ServerState = ServerState()) {
         get("/health") { call.respondText("ok") }
 
         put("/inbox/{token}/{msgId}") {
+            call.response.header(STORE_GENERATION_HEADER, state.storeGeneration)
             val token = call.parameters["token"] ?: return@put call.respond(HttpStatusCode.BadRequest)
             val msgId = call.parameters["msgId"] ?: return@put call.respond(HttpStatusCode.BadRequest)
 
@@ -1644,6 +1656,7 @@ fun Application.module(state: ServerState = ServerState()) {
         }
 
         get("/inbox/{token}") {
+            call.response.header(STORE_GENERATION_HEADER, state.storeGeneration)
             val token = call.parameters["token"] ?: return@get call.respond(HttpStatusCode.BadRequest)
             if (token.length > 64) return@get call.respond(HttpStatusCode.BadRequest)
             // Per-token limits alone are bypassed by rotating random tokens, each costing a store query.
@@ -1661,6 +1674,7 @@ fun Application.module(state: ServerState = ServerState()) {
         }
 
         delete("/inbox/{token}") {
+            call.response.header(STORE_GENERATION_HEADER, state.storeGeneration)
             val token = call.parameters["token"] ?: return@delete call.respond(HttpStatusCode.BadRequest)
             if (token.length > 64) return@delete call.respond(HttpStatusCode.BadRequest)
             val ids = call.request.queryParameters["ids"]?.split(",")?.filter { it.isNotEmpty() }?.distinct()
@@ -1676,6 +1690,7 @@ fun Application.module(state: ServerState = ServerState()) {
         }
 
         delete("/inbox/{token}/{msgId}") {
+            call.response.header(STORE_GENERATION_HEADER, state.storeGeneration)
             val token = call.parameters["token"] ?: return@delete call.respond(HttpStatusCode.BadRequest)
             val msgId = call.parameters["msgId"] ?: return@delete call.respond(HttpStatusCode.BadRequest)
             if (token.length > 64 || msgId.length > 64) {

@@ -72,6 +72,13 @@ internal const val MAX_KEY_AGE_MS = 604_800_000L // 7 days in milliseconds
  */
 const val MAILBOX_RETENTION_SECONDS = 90 * 24 * 3600L
 
+/**
+ * Response header carrying the server's store generation (spec §10.2 item 4): an opaque value that
+ * changes whenever the store may have lost posts it acknowledged. A client re-PUTs its kept frames
+ * when it changes (§5.4.6).
+ */
+const val STORE_GENERATION_HEADER = "Where-Store-Generation"
+
 const val PROTOCOL_VERSION = 1
 
 /** How long an invite (QR or link) is valid for, from creation. Advertised to scanners as `expires_at`. */
