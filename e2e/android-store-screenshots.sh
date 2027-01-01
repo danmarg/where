@@ -185,7 +185,7 @@ for attempt in 1 2 3; do
   retry 60 app_has_lat "46.949$attempt" || fail "the app never received Bob's location"
   maestro_flow store/android-zoom.yaml
   sleep 8
-  pin_visible && break
+  retry 20 pin_visible && break
   if [ "$attempt" = 3 ]; then
     # Expected only of Google Maps without a key; MapLibre (fdroid) needs none.
     if [ "$FLAVOR" = gms ] && [ "$MAPS_API_KEY_SET" != true ]; then
