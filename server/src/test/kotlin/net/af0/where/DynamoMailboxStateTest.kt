@@ -181,6 +181,17 @@ class DynamoMailboxStateTest {
     }
 
     @Test
+    fun `postResult tells a stored post from a retried msgId`() {
+        val state = store()
+        val token = freshToken()
+        assertEquals(PostResult.STORED, state.postResult(token, JsonPrimitive("hello"), "msg-1"))
+        assertEquals(PostResult.DUPLICATE, state.postResult(token, JsonPrimitive("hello"), "msg-1"))
+        assertTrue(state.deleteById(token, "msg-1"))
+        assertEquals(PostResult.DUPLICATE, state.postResult(token, JsonPrimitive("hello"), "msg-1"))
+        assertEquals(PostResult.STORED, state.postResult(token, JsonPrimitive("hello"), "msg-2"))
+    }
+
+    @Test
     fun `drain is non-destructive`() {
         val state = store()
         val token = freshToken()
