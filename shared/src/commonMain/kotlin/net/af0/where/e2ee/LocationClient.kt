@@ -445,7 +445,8 @@ open class LocationClient(
             for (kept in store.getDeliveredKeptFrames()) {
                 if (kept.generation == current.value) continue
                 // Past its lifetime (pruned hourly): re-PUTting it would outlive the server's retention.
-                val lifetime = if (kept.message.payload is KeyExchangeInitPayload) KEPT_INIT_LIFETIME_MILLIS else MAILBOX_RETENTION_SECONDS * 1000
+                val isInit = kept.message.payload is KeyExchangeInitPayload
+                val lifetime = if (isInit) KEPT_INIT_LIFETIME_MILLIS else MAILBOX_RETENTION_SECONDS * 1000
                 if (now - kept.message.createdAt > lifetime) continue
                 val generation = service.post(kept.message.token, kept.message.payload)
                 store.setKeptFrameGeneration(kept.friendId, kept.message.msgId, generation)

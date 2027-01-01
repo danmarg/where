@@ -43,7 +43,11 @@ class MailboxService(
     suspend fun poll(token: String): List<MailboxPayload> {
         val (messages, generation) =
             request {
-                if (client is ReportsStoreGeneration) client.pollReportingGeneration(baseUrl, token) else client.poll(baseUrl, token) to null
+                if (client is ReportsStoreGeneration) {
+                    client.pollReportingGeneration(baseUrl, token)
+                } else {
+                    client.poll(baseUrl, token) to null
+                }
             }
         lastGeneration = StoreGeneration(generation)
         return messages

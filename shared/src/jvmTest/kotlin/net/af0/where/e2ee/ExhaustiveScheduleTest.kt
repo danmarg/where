@@ -12,12 +12,14 @@ import kotlin.test.fail
  * Transport rules are those of [ScheduleInterleavingPropertyTest]: the outbox drains in order and a
  * new message is created only when it is empty; the server keeps frames per mailbox token in
  * arrival order, stores a PUT once per msgId and serves a page of 50; a receiver polls only its
- * current recvToken; an epoch's transition frame (seq 1) is never lost (§5.4.5 accepts that as
- * unrecoverable), though it can be corrupted. Actions:
+ * current recvToken. A sender keeps each Put marked `keep` (an epoch's transition frame, §5.4.6)
+ * once it is posted and its outbox entry cleared, until a CancelPut for its mailbox. Any frame can
+ * be lost, a transition frame included; a loss is a store restore, so the sender's kept frames
+ * become due for a re-PUT, which is an action of its own and part of the fair drain. Actions:
  *
  *  - send (up to [SENDS] per party), post the outbox head (with or without clearing it: a crash
  *    between the PUT and the outbox delete), swap two adjacent same-epoch frames, the server loses
- *    a frame, a frame's body is corrupted (header intact, so it soft-fails), the clock jumps past
+ *    a frame (and reports a new store generation), a party re-PUTs its kept frames after one, a frame's body is corrupted (header intact, so it soft-fails), the clock jumps past
  *    the skipped-key age, a poll handing over the whole batch, reversed, or just its first or last
  *    frame (the server serves a prefix of arrival order, never a suffix), with the ACK either landing or lost (a crash before it).
  *
@@ -31,9 +33,9 @@ import kotlin.test.fail
  *
  * Mutation check (done by hand; each is caught in at most 4 actions at the default depth): a soft-failed
  * frame that doesn't commit its ratchet (the #416 shape: a corrupt frame in a new epoch), CancelPut on the
- * responder's first ratchet (BootstrapOutboxCancelTest's bug), and replays not ACKed. Not modelled: a network
- * adversary, and loss of a seq-1 frame (§5.4.5 accepts that as unrecoverable). The server's TTL adds nothing
- * here: within it nothing expires, and past it the expiry that matters is that seq-1 loss. What a long absence
+ * responder's first ratchet (BootstrapOutboxCancelTest's bug), replays not ACKed, and not keeping transition
+ * frames (a lost seq-1 frame then strands the session). Not modelled: a network adversary. The server's TTL
+ * adds nothing here: within it nothing expires, and past it a kept frame would be released (§5.4.6). What a long absence
  * does to the client's pause, parting keepalive and retention is LongAbsenceTest's job, since that is
  * LocationClient, not ProtocolCore.
  *
@@ -56,13 +58,17 @@ class ExhaustiveScheduleTest {
 
     private class Violation(message: String) : Exception(message)
 
-    private data class Out(val mailbox: String, val msgId: String, val number: Int)
+    private data class Out(val mailbox: String, val msgId: String, val number: Int, val keep: Boolean = false)
 
     private data class Frame(val mailbox: String, val msgId: String, val number: Int, val corrupt: Boolean = false)
 
     private data class World(
         val parties: List<ProtocolCore.State>,
         val outbox: List<List<Out>>,
+        /** Each party's kept frames (§5.4.6): posted, outbox entry cleared, not yet released. */
+        val kept: List<List<Out>>,
+        /** Each party has kept frames due for a re-PUT: the store lost something since their last PUT. */
+        val reputDue: List<Boolean>,
         val server: List<Frame>,
         val senderOf: Map<Int, Int>,
         val seqOf: Map<Int, Long>,
@@ -129,6 +135,8 @@ class ExhaustiveScheduleTest {
             return World(
                 parties = listOf(alice.state, scan.state),
                 outbox = listOf(emptyList(), emptyList()),
+                kept = listOf(emptyList(), emptyList()),
+                reputDue = listOf(false, false),
                 server = emptyList(),
                 senderOf = emptyMap(),
                 seqOf = emptyMap(),
@@ -164,6 +172,7 @@ class ExhaustiveScheduleTest {
                     out += "post ${names(p)}" to { post(w, p, clear = true) }
                     out += "post ${names(p)} (crash before outbox delete)" to { post(w, p, clear = false) }
                 }
+                if (w.reputDue[p]) out += "re-PUT kept ${names(p)}" to { reput(w, p) }
                 val batch = batchFor(w, p)
                 if (batch.isNotEmpty()) {
                     for (mode in Mode.entries) {
@@ -177,7 +186,7 @@ class ExhaustiveScheduleTest {
             }
             if (w.faults < FAULTS) {
                 w.server.forEachIndexed { i, f ->
-                    if (w.seqOf[f.number] != 1L) out += "server loses #${f.number}" to { lose(w, i) }
+                    out += "server loses #${f.number}" to { lose(w, i) }
                     if (!f.corrupt) out += "corrupt #${f.number}" to { corrupt(w, i) }
                     val n = w.server.getOrNull(i + 1)
                     if (n != null && n.mailbox == f.mailbox && w.seqOf[f.number] != 1L && w.seqOf[n.number] != 1L) {
@@ -223,7 +232,7 @@ class ExhaustiveScheduleTest {
             payloads[payload.msgId] = payload
             return w.copy(
                 parties = w.parties.replace(p, step.state),
-                outbox = w.outbox.replace(p, w.outbox[p] + Out(put.mailbox, payload.msgId, number)),
+                outbox = w.outbox.replace(p, w.outbox[p] + Out(put.mailbox, payload.msgId, number, put.keep)),
                 senderOf = w.senderOf + (number to p),
                 seqOf = w.seqOf + (number to (step.state as ProtocolCore.State.Paired).session.sendSeq),
                 sends = w.sends.replace(p, w.sends[p] + 1),
@@ -236,17 +245,35 @@ class ExhaustiveScheduleTest {
             clear: Boolean,
         ): World {
             val head = w.outbox[p].first()
-            val stored = w.server.any { it.mailbox == head.mailbox && it.msgId == head.msgId }
+            // The kept copy is marked delivered in the same transaction as the outbox delete.
+            val kept = if (clear && head.keep) w.kept.replace(p, w.kept[p] + head) else w.kept
             return w.copy(
-                server = if (stored) w.server else w.server + Frame(head.mailbox, head.msgId, head.number),
+                server = store(w.server, head),
                 outbox = if (clear) w.outbox.replace(p, w.outbox[p].drop(1)) else w.outbox,
+                kept = kept,
             )
         }
 
+        fun store(
+            server: List<Frame>,
+            o: Out,
+        ) = if (server.any { it.mailbox == o.mailbox && it.msgId == o.msgId }) server else server + Frame(o.mailbox, o.msgId, o.number)
+
+        /** The store lost a frame: a restore, so it reports a new generation and kept frames come due. */
         fun lose(
             w: World,
             i: Int,
-        ) = w.copy(server = w.server.filterIndexed { j, _ -> j != i }, lost = w.lost + w.server[i].number, faults = w.faults + 1)
+        ) = w.copy(
+            server = w.server.filterIndexed { j, _ -> j != i },
+            lost = w.lost + w.server[i].number,
+            faults = w.faults + 1,
+            reputDue = listOf(w.kept[0].isNotEmpty(), w.kept[1].isNotEmpty()),
+        )
+
+        fun reput(
+            w: World,
+            p: Int,
+        ) = w.copy(server = w.kept[p].fold(w.server) { server, o -> store(server, o) }, reputDue = w.reputDue.replace(p, false))
 
         fun corrupt(
             w: World,
@@ -313,7 +340,11 @@ class ExhaustiveScheduleTest {
                             next = next.copy(server = next.server.filterNot { it.mailbox == effect.mailbox && it.msgId in effect.ids })
                         }
                     is ProtocolCore.Effect.CancelPut ->
-                        next = next.copy(outbox = next.outbox.replace(p, next.outbox[p].filterNot { it.mailbox == effect.mailbox }))
+                        next =
+                            next.copy(
+                                outbox = next.outbox.replace(p, next.outbox[p].filterNot { it.mailbox == effect.mailbox }),
+                                kept = next.kept.replace(p, next.kept[p].filterNot { it.mailbox == effect.mailbox }),
+                            )
                     is ProtocolCore.Effect.RetireToken -> {}
                     is ProtocolCore.Effect.Put -> throw Violation("a receive emitted a Put")
                 }
@@ -354,6 +385,11 @@ class ExhaustiveScheduleTest {
             repeat(MAX_ROUNDS) {
                 var progress = false
                 for (p in 0..1) {
+                    // A party's next poll sees the new generation and re-PUTs (§5.4.6).
+                    if (w.reputDue[p]) {
+                        w = reput(w, p)
+                        progress = true
+                    }
                     while (w.outbox[p].isNotEmpty()) {
                         w = post(w, p, clear = true)
                         progress = true

@@ -27,8 +27,11 @@ import kotlin.test.fail
  *
  * Then the network is repaired (outboxes drain, every mailbox is read until empty). Every message
  * that reached the server must have decrypted exactly once, every message created must have
- * reached the server (or been one the server lost), and a fresh message each way must get through. The server never loses an epoch's transition message (seq 1): §5.4.5 accepts that
- * loss as unrecoverable.
+ * reached the server (or been one the server lost), and a fresh message each way must get through.
+ * The server may lose any frame it acknowledged, a transition message (seq 1) included: each loss
+ * is a store restore that starts a new store generation (§10.2), and a party's kept frames
+ * (§5.4.6) whose last PUT reported an older one are re-PUT, at random during the schedule and
+ * always during the repair.
  *
  * A failure names its seed; [replay] reruns one schedule with its full trace.
  */
@@ -104,6 +107,7 @@ class ScheduleInterleavingPropertyTest {
             val seqOf = mutableMapOf<String, Long>() // msgId -> sendSeq
             var nextNumber = 0
             val lostByServer = mutableSetOf<Int>() // posted, then lost by the server: the outbox entry goes with them
+            var generation = 1 // the store generation; each loss is a restore that starts a new one
 
             fun expect(
                 ok: Boolean,
@@ -168,14 +172,15 @@ class ScheduleInterleavingPropertyTest {
                     val payload = entry.payload as? EncryptedMessagePayload ?: continue
                     val n = numberOf.getValue(payload.msgId)
                     val frame = Frame(peer(from), entry.token, n, payload)
-                    var o = outcome()
-                    if (o == Post.LOST && seqOf[payload.msgId] == 1L) o = Post.FAILED
+                    val o = outcome()
                     trace += "  ${from.name} post #$n: $o"
                     when (o) {
                         Post.FAILED -> return false
                         Post.LOST -> {
+                            // Acknowledged, then lost in a restore: a new generation from now on.
                             lostByServer.add(n)
-                            from.manager.removeFromOutbox(friendId, entry.msgId)
+                            from.manager.removeFromOutbox(friendId, entry.msgId, "g$generation")
+                            generation++
                         }
                         Post.CRASH_AFTER_POST -> {
                             post(frame)
@@ -184,11 +189,23 @@ class ScheduleInterleavingPropertyTest {
                         }
                         Post.OK -> {
                             post(frame)
-                            from.manager.removeFromOutbox(friendId, entry.msgId)
+                            from.manager.removeFromOutbox(friendId, entry.msgId, "g$generation")
                         }
                     }
                 }
                 return true
+            }
+
+            /** LocationClient.refreshKeptFrames: re-PUT kept frames from an older store generation. */
+            suspend fun reputKept(from: Party) {
+                for (kept in from.manager.getDeliveredKeptFrames()) {
+                    val payload = kept.message.payload as? EncryptedMessagePayload ?: continue
+                    if (kept.generation == "g$generation") continue
+                    val n = numberOf.getValue(payload.msgId)
+                    trace += "  ${from.name} re-PUT kept #$n"
+                    post(Frame(peer(from), kept.message.token, n, payload))
+                    from.manager.setKeptFrameGeneration(friendId, kept.message.msgId, "g$generation")
+                }
             }
 
             fun chaoticPost(): Post =
@@ -247,9 +264,13 @@ class ScheduleInterleavingPropertyTest {
                         trace += "${p.name} replayed #${old.number}"
                         deliver(p, listOf(old), ackLost = false)
                     }
-                    in 80..89 -> {
+                    in 80..85 -> {
                         trace += "${p.name} retry outbox"
                         drainOutbox(p, ::chaoticPost)
+                    }
+                    in 86..89 -> {
+                        trace += "${p.name} checks the store generation"
+                        reputKept(p)
                     }
                     in 90..93 -> {
                         // A message created without draining the outbox first, as LocationClient
@@ -277,6 +298,7 @@ class ScheduleInterleavingPropertyTest {
             var rounds = 0
             do {
                 val before = quiesceState()
+                for (p in listOf(alice, bob)) reputKept(p)
                 for (p in listOf(alice, bob)) drainOutbox(p) { Post.OK }
                 for (p in listOf(alice, bob)) poll(p, page = 50, shuffle = false, ackLost = false)
                 rounds++
