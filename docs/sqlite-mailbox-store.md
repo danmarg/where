@@ -355,24 +355,20 @@ recovery is off), so a delete there is final. SQLite adds places where deleted r
 The stored data is what DynamoDB holds today: opaque ciphertexts, routing tokens, msgIds and
 timestamps.
 
-**The backups aren't encrypted by us.** Litestream v0.5 removed the client-side (age) encryption
-that v0.3 had, and the [migration guide](https://litestream.io/docs/migration/) gives no date
-for its return. R2 encrypts at rest, but with Cloudflare's keys. So Cloudflare becomes a party in
-§2.1.1's metadata threat model. It would hold up to ~48 h of routing tokens, msgIds and timestamps
-(the ciphertexts are end-to-end encrypted regardless). After cleanup it replaces AWS, which holds
-all of that today. The options, an owner decision:
+**The backups aren't encrypted by us, and that's fine.** Litestream v0.5 removed client-side
+encryption ([migration guide](https://litestream.io/docs/migration/)), so R2 holds the same data
+as the server, under Cloudflare's at-rest encryption:
+- **Payloads** are end-to-end encrypted.
+- **Routing tokens** are pairwise, random-looking and rotate every epoch. The envelope hides what
+  would link one token to the next.
+- **No client IPs** are stored.
 
-- **Accept it.** The parties become Fly (live data, as today) and Cloudflare (48 h of history),
-  instead of Fly and AWS.
-- **Keyed tokens.** Store `HMAC(server_key, token)` and `HMAC(server_key, msg_id)` instead of the
-  raw values, with the key in a Fly secret. The server computes the same HMAC on each request, so
-  lookups work unchanged. Without the key, the backups link nothing to what's on the wire. It's
-  cheap, and it also protects a stolen volume.
-- **SQLCipher** for whole-database encryption. Litestream compatibility is unverified; it's
-  heavier than keyed tokens.
+The spec already treats the server as untrusted (§2.1.1), and AWS holds the same data today, so
+Cloudflare seeing it adds nothing the threat model doesn't already assume. The only real change is
+retention: deleted data now survives ~48 h in backups.
 
 §2.1.1 and §10.2 get one or two sentences: backups of the server store keep deleted data for up
-to ~48 h with the backup provider, and what that data is (raw or keyed tokens). The bucket gets
+to ~48 h with the backup provider. The bucket gets
 its own credentials, scoped to that bucket.
 
 ### Scaling
@@ -459,9 +455,6 @@ Redis → DynamoDB move did.
 - **Keeping the latest `StoppedSharing`** alongside the transition frame, or accepting that a lost
   stop can leave a stale pin showing as current. Keeping it needs the release-on-later-Location
   and re-PUT-before-send rules above, or a re-PUT stop could undo a resume.
-- **Backup metadata exposure:** R2 holds unencrypted tokens, msgIds and timestamps for ~48 h
-  (Litestream v0.5 has no client-side encryption). Accept it, or store keyed (HMAC) tokens and
-  msgIds; see [Retention](#retention-and-privacy).
 
 ## Open questions
 
@@ -493,5 +486,5 @@ Redis → DynamoDB move did.
   - Treat auto-restore as a runbook decision, not a gate.
   - Guard against two writers replicating to one path.
   - Second pass: a kept stop could undo a resume (release rules added); rollback must target a
-    release that sends the header; Litestream v0.5 doesn't encrypt backups (now an owner
-    decision).
+    release that sends the header; Litestream v0.5 doesn't encrypt backups (accepted: the
+    server already only sees ciphertext and pairwise tokens).
