@@ -18,11 +18,17 @@ appId: net.af0.where
 - inputText: "Alice"
 - hideKeyboard
 - waitForAnimationToEnd
-# It opens half expanded, with the QR code and buttons cut off.
-- swipe:
-    start: 50%, 80%
-    end: 50%, 10%
-- waitForAnimationToEnd
+# It opens half expanded, with the QR code and buttons cut off. A slow emulator sometimes misses
+# the swipe.
+- repeat:
+    times: 4
+    while:
+      notVisible: "Share Link"
+    commands:
+      - swipe:
+          start: 50%, 80%
+          end: 50%, 10%
+      - waitForAnimationToEnd
 - extendedWaitUntil:
     visible: "Share Link"
     timeout: 10000
