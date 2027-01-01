@@ -18,17 +18,19 @@ appId: net.af0.where
 - inputText: "Alice"
 - hideKeyboard
 - waitForAnimationToEnd
-# It opens half expanded, with the QR code and buttons cut off. A slow emulator sometimes misses
-# the swipe.
+# It opens half expanded, with the QR code and buttons cut off. Dragged up slowly: with Google
+# Maps behind it, the tablet emulator takes up to 2 s a frame, and the sheet drops back after a
+# swipe shorter than that.
 - repeat:
-    times: 4
+    times: 3
     while:
       notVisible: "Share Link"
     commands:
       - swipe:
-          start: 50%, 80%
+          start: 50%, 90%
           end: 50%, 10%
+          duration: 5000
       - waitForAnimationToEnd
 - extendedWaitUntil:
     visible: "Share Link"
-    timeout: 10000
+    timeout: 20000
