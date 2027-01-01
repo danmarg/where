@@ -460,12 +460,33 @@ The GET → process → DELETE sequence is the receive-side analogue of the send
 
 If the client crashes between steps 1 and 2, it re-fetches the same messages on next startup (server still holds them) and re-processes them from the same prior session state — idempotent and correct. If it crashes between steps 2 and 3, the session is already saved with the new `recvToken`; the leftover messages on the server are never fetched again and expire after TTL.
 
-**What this does NOT fix:** If the server loses a message before the client ever GETs it (e.g., server-side storage corruption), the token-transition message is gone and the session will permanently desync. This is a server reliability problem, not a client atomicity problem. It is qualitatively different from the crash-recovery case: it produces an obvious total communication failure rather than a silent one-sided desync, because the sender will also fail to post subsequent messages during the outage.
+**What this does NOT fix:** the server losing a message it already acknowledged, before the client GETs it (a store restored from a backup, a rollback to an older store). If that message is a transition message, everything the sender posts afterwards goes to a token the receiver never learns. §5.4.6 covers this.
 
 **Genuine data loss cases** that still require manual re-pairing:
 - Client-side storage corruption (flash failure, encrypted storage key loss)
 - User-initiated app data deletion or device wipe
 - Session JSON schema migration bug
+
+#### 5.4.6 Kept Frames (Surviving Server Data Loss)
+
+A server acknowledges a PUT only once it has stored it durably (§10.2), but a store can still lose acknowledged posts: a restore from a backup that lags the live store, or a rollback to an older store. Most losses are gaps the ratchet already tolerates (skipped keys, §5.3). Two are not:
+
+- **A transition message** (§5.4.1). The receiver learns the sender's new token only by reading it, so without it the receiver never sees another message from the sender, and that direction of the session is dead until a re-pair.
+- **A `KeyExchangeInit`** (§4.4). Without it the inviter never pairs, and the scanner's later frames go to a mailbox nobody polls.
+
+The sender can't notice either loss, because its outbox (§5.4.5) forgets a message once the server acknowledges it. So a sender keeps a copy of these two kinds of message past delivery:
+
+1. **What is kept.** The transition message of each sending epoch, except the responder's bootstrap epoch (`prev_send_token == send_token`, §5.4.3), where the first message isn't a transition. And a scanner's `KeyExchangeInit`. A kept copy is the outbox row itself (token and ciphertext, no keys), written in the same transaction as the outbox row and marked delivered, rather than deleted, when the server acknowledges it. Delivered copies are not part of the outbox for anything else: they don't block new messages, and they aren't posted again by the normal outbox flush.
+2. **When it is released.**
+   - A kept transition message goes at send-side retirement (§5.4.3), in the same transaction, because retirement is exactly the proof that the peer read it. So a sender holds at most one per session: it starts a new epoch only after reading the peer's new DH key, which retires the previous one.
+   - A kept `KeyExchangeInit` goes when the scanner first authenticates a frame from the inviter, or once the inviter can no longer be holding the invite (`expires_at` + 600 s, §4.2, or 48 h after the scan for an invite without `expires_at`).
+   - Removing a friend deletes its kept copies.
+3. **When it is posted again.** A sender MAY re-PUT a kept copy at any time, with the same `msgId`. It MUST re-PUT it when the server reports a different store generation (§10.2) from the one that came with the copy's last successful PUT, and it does this before posting anything else to that peer, so the copy stays ahead of later messages for the same token (§5.4.3). A re-PUT changes nothing on the receiving side:
+   - If the store still holds the message or its dedup record, the PUT is a no-op.
+   - If the store lost both, the PUT queues it again. The receiver reads it as if it were new, ratchets to the new token (§5.4.2), and treats any other lost messages as a gap (§5.3).
+   - If the receiver already read it, the copy lands on a token the receiver no longer polls (§5.4.2), and expires.
+
+Receivers need no change, so this protects one direction as soon as that direction's sender implements it, whatever the peer runs. A lost `StoppedSharing` that isn't a transition message is not kept: the receiver keeps showing the sender's last position (with its authentic timestamp, §2.1) until the sender's next message, which is an accepted limitation.
 
 ### 5.5 Storage and Memory Hygiene
 
@@ -908,6 +929,7 @@ The server maintains a persistent map of **mailboxes** indexed by 16-byte routin
    - Keep each session frame (`type` `EncryptedMessage`) for `MAILBOX_RETENTION_SECONDS` (90 days) unless it is deleted first; keep any other payload (`KeyExchangeInit`, or an unrecognized type) for at most 7 days. This is a server retention policy, not a cryptographic guarantee, and it is the longest a device can be away: past it, a transition frame (§5.4.1) it never read may have expired, and the session needs a re-pair. Within it nothing expires, so a returning device reads its backlog in order.
    - Keep the record that `msgId` was seen for 7 days, independently of the message. It only has to cover retries, and it is the one record kept after a message is read (§2.1.1). A retry whose message is still queued MUST NOT queue it again, even when its record has expired. A retry after both have gone queues it again; the receiver drops that copy as a replay (§8.3.1).
    - The server MUST durably persist the payload before returning `204 No Content`. Clients treat any non-2xx response as delivery failure and retain the outbox for retry.
+   - "Durably" holds within one store generation (item 4): a store restored from a backup or rolled back may have lost acknowledged posts, and it then reports a new generation.
 
 2. **GET /inbox/{token}:**
    - Return up to 50 messages from the front of the queue. **Does not delete them.**
@@ -915,6 +937,11 @@ The server maintains a persistent map of **mailboxes** indexed by 16-byte routin
 
 3. **DELETE /inbox/{token}/{msgId}:**
    - Remove the specific message by ID from the queue. **Idempotent.**
+
+4. **Store generation.** Every response to a mailbox request carries a `Where-Store-Generation` header: an opaque string of at most 64 characters, the same for every client and every token.
+   - The server MUST change it whenever the store may have lost a post it acknowledged: a restore from a backup, a rollback to an older store, or a move to a different store.
+   - It MAY change it more often. A new random value each time the server starts is enough: a spurious change costs only a round of no-op re-PUTs (§5.4.6).
+   - A client compares the value with the one returned with each kept copy's last PUT (§5.4.6). A response without the header, after the client has seen one, counts as a change: it may come from an older server that doesn't know about generations.
 
 The server exposes the mailbox API: `PUT /inbox/{token}/{msgId}`, `GET /inbox/{token}`, and `DELETE /inbox/{token}/{msgId}`.
 
