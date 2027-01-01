@@ -34,6 +34,25 @@ class MessagePlaintextCodecTest {
     }
 
     @Test
+    fun keepaliveRestatingAStopRoundTrips() {
+        val msg = MessagePlaintext.Keepalive(stopped = 1234L)
+        val wire = Session.encodeMessage(msg).decodeToString()
+        assertEquals("""{"type":"ka","stopped":1234}""", wire)
+        assertEquals(msg, Session.decodeMessage(wire.encodeToByteArray()))
+        // A plain Keepalive carries no "stopped" (so it says nothing about sharing), and an invalid
+        // one is a plain Keepalive.
+        assertEquals("""{"type":"ka"}""", Session.encodeMessage(MessagePlaintext.Keepalive()).decodeToString())
+        assertEquals(
+            MessagePlaintext.Keepalive(),
+            Session.decodeMessage("""{"type":"ka","stopped":"soon"}""".encodeToByteArray()),
+        )
+        assertEquals(
+            MessagePlaintext.Keepalive(),
+            Session.decodeMessage("""{"type":"ka","stopped":"1234"}""".encodeToByteArray()),
+        )
+    }
+
+    @Test
     fun roundTripKeepaliveUsesExplicitType() {
         val msg = MessagePlaintext.Keepalive()
         val wire = Session.encodeMessage(msg).decodeToString()

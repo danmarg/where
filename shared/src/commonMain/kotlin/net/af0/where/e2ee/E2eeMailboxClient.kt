@@ -60,7 +60,27 @@ interface MailboxClient {
     ) {}
 }
 
-object KtorMailboxClient : MailboxClient {
+/**
+ * A transport that sees response headers, so it can report the store generation
+ * ([STORE_GENERATION_HEADER], §10.2 item 4) of each successful response: null if it had none.
+ * A separate interface, not default methods on [MailboxClient], so a test fake that wraps another
+ * client with `by` delegation can't have its [MailboxClient.post] override silently bypassed. A
+ * transport without it reports no generation, consistently, and so never triggers re-PUTs (§5.4.6).
+ */
+interface ReportsStoreGeneration {
+    suspend fun postReportingGeneration(
+        baseUrl: String,
+        token: String,
+        payload: MailboxPayload,
+    ): String?
+
+    suspend fun pollReportingGeneration(
+        baseUrl: String,
+        token: String,
+    ): Pair<List<MailboxPayload>, String?>
+}
+
+object KtorMailboxClient : MailboxClient, ReportsStoreGeneration {
     /**
      * Coarse suspension-recovery backstop for mailbox requests. Must stay comfortably above
      * the underlying Ktor HttpClient's requestTimeoutMillis/socketTimeoutMillis (30s, see
@@ -193,8 +213,16 @@ object KtorMailboxClient : MailboxClient {
         token: String,
         payload: MailboxPayload,
     ) {
+        postReportingGeneration(baseUrl, token, payload)
+    }
+
+    override suspend fun postReportingGeneration(
+        baseUrl: String,
+        token: String,
+        payload: MailboxPayload,
+    ): String? {
         try {
-            withFailureTracking {
+            return withFailureTracking {
                 withWallClockTimeout(MAILBOX_WALL_CLOCK_TIMEOUT_MS) {
                     val url = "$baseUrl/inbox/$token/${payload.msgId}"
                     val response =
@@ -205,6 +233,7 @@ object KtorMailboxClient : MailboxClient {
                     if (response.status != HttpStatusCode.NoContent && response.status != HttpStatusCode.OK) {
                         throw ServerException(response.status.value, "Failed to post to mailbox")
                     }
+                    response.headers[STORE_GENERATION_HEADER]
                 }
             }
         } catch (e: Exception) {
@@ -221,8 +250,13 @@ object KtorMailboxClient : MailboxClient {
     override suspend fun poll(
         baseUrl: String,
         token: String,
-    ): List<MailboxPayload> {
-        val text =
+    ): List<MailboxPayload> = pollReportingGeneration(baseUrl, token).first
+
+    override suspend fun pollReportingGeneration(
+        baseUrl: String,
+        token: String,
+    ): Pair<List<MailboxPayload>, String?> {
+        val (text, generation) =
             try {
                 withFailureTracking {
                     withWallClockTimeout(MAILBOX_WALL_CLOCK_TIMEOUT_MS) {
@@ -230,7 +264,7 @@ object KtorMailboxClient : MailboxClient {
                         if (response.status != HttpStatusCode.OK) {
                             throw ServerException(response.status.value, "Failed to poll mailbox")
                         }
-                        response.bodyAsText()
+                        response.bodyAsText() to response.headers[STORE_GENERATION_HEADER]
                     }
                 }
             } catch (e: Exception) {
@@ -238,7 +272,7 @@ object KtorMailboxClient : MailboxClient {
             }
         // Decoded outside withFailureTracking: a response that arrived but doesn't parse is a
         // ProtocolException, not a transport failure that should count toward a client reset.
-        return decodeMailboxPayloads(text)
+        return decodeMailboxPayloads(text) to generation
     }
 
     override suspend fun ackId(

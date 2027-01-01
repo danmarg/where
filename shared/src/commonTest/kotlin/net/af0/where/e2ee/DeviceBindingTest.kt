@@ -186,13 +186,15 @@ class DeviceBindingTest {
         driver.execute(null, "DROP TABLE ConsumedInvites", 0)
         driver.execute(null, "DROP TABLE OwedStops", 0)
         driver.execute(null, "ALTER TABLE Friends DROP COLUMN lastLocationRecvTs", 0)
+        driver.execute(null, "DROP TABLE KeptFrames", 0)
+        driver.execute(null, "DROP TABLE StopsInForce", 0)
 
         WhereDatabase.Schema.migrate(driver, 4, WhereDatabase.Schema.version)
 
         val queries = WhereDatabase(driver).deviceBindingQueries
         queries.setMarker("m")
         assertNotNull(queries.getMarker().executeAsOneOrNull())
-        assertEquals(8, WhereDatabase.Schema.version)
+        assertEquals(9, WhereDatabase.Schema.version)
         assertEquals(0L, WhereDatabase(driver).consumedInvitesQueries.isConsumed(byteArrayOf(1), 0L).executeAsOne())
         assertTrue(WhereDatabase(driver).owedStopsQueries.getAll().executeAsList().isEmpty())
     }
@@ -201,6 +203,8 @@ class DeviceBindingTest {
     fun migrationFromVersion7AddsLastLocationRecvTsAsNullForExistingFriends() {
         val driver = createTestSqlDriver()
         driver.execute(null, "ALTER TABLE Friends DROP COLUMN lastLocationRecvTs", 0)
+        driver.execute(null, "DROP TABLE KeptFrames", 0)
+        driver.execute(null, "DROP TABLE StopsInForce", 0)
         driver.execute(
             null,
             "INSERT INTO Friends(id, name, sessionBlob, lastTs, lastRecvTs) VALUES ('f', 'Old', x'00', 42, 50)",
@@ -212,5 +216,21 @@ class DeviceBindingTest {
         val row = WhereDatabase(driver).friendsQueries.getFriend("f").executeAsOne()
         assertNull(row.lastLocationRecvTs)
         assertEquals(42L, row.lastTs)
+    }
+
+    @Test
+    fun migrationFromVersion8AddsEmptyKeptFramesAndStopsInForceTables() {
+        val driver = createTestSqlDriver()
+        driver.execute(null, "DROP TABLE KeptFrames", 0)
+        driver.execute(null, "DROP TABLE StopsInForce", 0)
+        driver.execute(null, "INSERT INTO Outbox(msgId, friendId, token, payloadBlob, createdAt) VALUES ('m', 'f', 't', x'00', 1)", 0)
+
+        WhereDatabase.Schema.migrate(driver, 8, WhereDatabase.Schema.version)
+
+        val db = WhereDatabase(driver)
+        assertTrue(db.keptFramesQueries.getDelivered().executeAsList().isEmpty())
+        assertNull(db.stopsInForceQueries.get("f").executeAsOneOrNull())
+        // The queue itself is untouched: frames queued before the upgrade just aren't kept.
+        assertEquals(1, db.outboxQueries.getOutboxForFriend("f").executeAsList().size)
     }
 }

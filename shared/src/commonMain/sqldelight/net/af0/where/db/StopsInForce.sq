@@ -1,0 +1,19 @@
+-- The ts of the latest StoppedSharing queued to each friend, while it is our latest sharing
+-- message to them (a queued Location clears it), so a Keepalive can restate it (spec §5.7.2)
+-- across restarts. Written in the same transaction as the outbox row.
+CREATE TABLE StopsInForce (
+    friendId TEXT NOT NULL PRIMARY KEY,
+    ts INTEGER NOT NULL
+);
+
+set:
+INSERT OR REPLACE INTO StopsInForce(friendId, ts) VALUES (?, ?);
+
+clear:
+DELETE FROM StopsInForce WHERE friendId = ?;
+
+get:
+SELECT ts FROM StopsInForce WHERE friendId = ?;
+
+deleteAll:
+DELETE FROM StopsInForce;

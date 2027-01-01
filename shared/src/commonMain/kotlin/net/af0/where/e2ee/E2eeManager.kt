@@ -372,7 +372,9 @@ class E2eeManager(
                 else -> {
                     if (farewell != null) {
                         try {
-                            encryptToOutbox(id, entry, metadata, farewell)
+                            // Kept (§5.4.6): nothing follows it, so a store that loses it
+                            // leaves the friend showing our last pin for good.
+                            encryptToOutbox(id, entry, metadata, farewell, keep = true)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -400,6 +402,7 @@ class E2eeManager(
         entry: FriendEntry,
         metadata: E2eeStore.MetadataScope,
         payload: MessagePlaintext,
+        keep: Boolean = false,
     ): Pair<FriendEntry, EncryptedMessagePayload> {
         val step =
             ProtocolCore.step(
@@ -439,7 +442,14 @@ class E2eeManager(
             token = outboxMsg.token,
             payloadBlob = E2eeStore.json.encodeToString(MailboxPayload.serializer(), outboxMsg.payload).encodeToByteArray(),
             createdAt = outboxMsg.createdAt,
+            keep = keep || put.keep,
         )
+        // What a Keepalive restates (§5.7.2): the latest stop, until a Location follows it.
+        when (payload) {
+            is MessagePlaintext.StoppedSharing -> metadata.setStopInForce(friendId, payload.ts)
+            is MessagePlaintext.Location -> metadata.setStopInForce(friendId, null)
+            else -> {}
+        }
 
         return updatedEntry to message
     }
@@ -483,6 +493,8 @@ class E2eeManager(
                 token = put.mailbox,
                 payloadBlob = E2eeStore.json.encodeToString(MailboxPayload.serializer(), payload).encodeToByteArray(),
                 createdAt = currentTimeMillis(),
+                keep = put.keep,
+                isInit = true,
             )
             if (metadata.pendingInvites.any { it.qrPayload.ekPub == qr.ekPub }) {
                 throw SelfPairingException()
@@ -502,12 +514,32 @@ class E2eeManager(
         }
     }
 
+    /**
+     * The server acknowledged [msgId] (reporting store [generation], §10.2): it leaves the outbox,
+     * and a kept frame's copy (§5.4.6) is marked delivered in the same transaction.
+     */
     suspend fun removeFromOutbox(
         friendId: String,
         msgId: String,
+        generation: String? = null,
     ) {
-        persistence.deleteOutboxByMsgId(friendId, msgId)
+        persistence.deleteOutboxByMsgId(friendId, msgId, generation)
     }
+
+    /** Delivered kept frames (§5.4.6), including removed friends'. */
+    suspend fun getDeliveredKeptFrames(excludingGeneration: StoreGeneration? = null): List<KeptFrame> =
+        persistence.getDeliveredKeptFrames(excludingGeneration)
+
+    suspend fun setKeptFrameGeneration(
+        friendId: String,
+        msgId: String,
+        generation: String?,
+    ) = persistence.setKeptFrameGeneration(friendId, msgId, generation)
+
+    suspend fun pruneKeptFrames() = persistence.pruneKeptFrames(currentTimeMillis())
+
+    /** The ts of the stop in force to [friendId], for a Keepalive to restate (§5.7.2), or null. */
+    suspend fun getStopInForce(friendId: String): Long? = persistence.getStopInForce(friendId)
 
     suspend fun getOutbox(friendId: String): List<EncryptedOutboxMessage> = persistence.getOutbox(friendId)
 
@@ -571,6 +603,9 @@ class E2eeManager(
                     LocationPlaintext(lat = it.lat, lng = it.lng, acc = it.acc, ts = clampTs(it.ts), stationary = it.stationary)
                 }
             val stoppedSharingTs = delivered.filterIsInstance<MessagePlaintext.StoppedSharing>().maxOfOrNull { it.ts }?.let { clampTs(it) }
+            // A Keepalive restating the stop in force (§5.7.2): only ever after that stop, and
+            // dated no later than any Location sent since.
+            val restatedStopTs = delivered.mapNotNull { (it as? MessagePlaintext.Keepalive)?.stopped }.maxOrNull()?.let { clampTs(it) }
             // Newest by ts; on a tie the later frame wins (delivery order).
             val lastLocation = decryptedLocations.withIndex().maxWithOrNull(compareBy({ it.value.ts }, { it.index }))?.value
             val storedLastTs = entry.lastTs?.takeIf { it <= maxTs } ?: 0
@@ -579,6 +614,8 @@ class E2eeManager(
             for (effect in step.effects) {
                 if (effect is ProtocolCore.Effect.CancelPut) metadata.deleteOutbox(friendId, effect.mailbox)
             }
+            // A frame from the inviter proves it has our KeyExchangeInit: no need to keep it (§5.4.6).
+            if (report.anyAuthenticated) metadata.releaseKeptInit(friendId)
 
             // Derive the sharing-state fields (stationarySinceTs, stoppedAtTs) atomically
             // from the most recent event in this batch. Whichever of {last Location, max
@@ -587,8 +624,8 @@ class E2eeManager(
             // Within a stationary run we preserve the original "since" timestamp.
             val lastLocTs = lastLocation?.ts ?: Long.MIN_VALUE
             val stopTs = stoppedSharingTs ?: Long.MIN_VALUE
-            val newStationarySinceTs: Long?
-            val newStoppedAtTs: Long?
+            var newStationarySinceTs: Long?
+            var newStoppedAtTs: Long?
             when {
                 lastLocation == null && stoppedSharingTs == null -> {
                     newStationarySinceTs = entry.stationarySinceTs
@@ -607,6 +644,18 @@ class E2eeManager(
                             null
                         }
                 }
+            }
+            // A restated stop only fills in a StoppedSharing that never arrived: it applies when
+            // the peer isn't already shown as stopped and it is later than every Location we have
+            // from them (a Location sent after it is dated at or after it, and wins the tie). It
+            // never moves an existing stop's time, so a stop that did arrive keeps its own.
+            val latestLocationTs = maxOf(lastLocation?.ts ?: Long.MIN_VALUE, entry.lastTs?.takeIf { it <= maxTs } ?: Long.MIN_VALUE)
+            val applyRestatedStop =
+                restatedStopTs != null && newStoppedAtTs == null &&
+                    latestLocationTs != Long.MIN_VALUE && restatedStopTs > latestLocationTs
+            if (applyRestatedStop) {
+                newStationarySinceTs = null
+                newStoppedAtTs = restatedStopTs
             }
 
             val updatedEntry =

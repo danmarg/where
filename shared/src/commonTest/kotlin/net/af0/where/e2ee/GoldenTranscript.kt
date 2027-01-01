@@ -30,7 +30,7 @@ object GoldenTranscript {
     const val FILE = "where-v1-transcript.json"
 
     /** Bumped when the transcript's format or scenario changes; independent of the protocol version. */
-    const val VECTORS_VERSION = 4
+    const val VECTORS_VERSION = 5
     const val START_MILLIS = 1_767_225_600_000L // 2026-01-01T00:00:00Z
     const val STEP_MILLIS = 1_000L
     val SEEDS = mapOf(ALICE to "where-golden-v1/alice", BOB to "where-golden-v1/bob")
@@ -88,7 +88,8 @@ object GoldenTranscript {
             Scripted(ALICE) { r -> ProtocolCore.Event.Receive(r.recvToken(ALICE), listOf(r.put(7).body())) },
             Scripted(ALICE) { r -> ProtocolCore.Event.Receive(r.recvToken(ALICE), listOf(r.put(8).body())) },
             Scripted(ALICE) { ProtocolCore.Event.Send(MessagePlaintext.StoppedSharing(ts = T0 + 11)) },
-            Scripted(ALICE) { ProtocolCore.Event.Send(MessagePlaintext.Keepalive()) },
+            // While not sharing, a Keepalive restates the stop in force (§5.7.2).
+            Scripted(ALICE) { ProtocolCore.Event.Send(MessagePlaintext.Keepalive(stopped = T0 + 11)) },
             Scripted(BOB) { r -> ProtocolCore.Event.Receive(r.recvToken(BOB), listOf(r.put(11).body())) },
             Scripted(BOB) { r -> ProtocolCore.Event.Receive(r.recvToken(BOB), listOf(r.put(12).body())) },
             // Out of order: Alice reads Bob's third frame before his second (a skipped key), then
@@ -246,6 +247,7 @@ object GoldenTranscript {
                     put("mailbox", effect.mailbox)
                     put("msg_id", effect.payload.msgId)
                     put("body", body(effect.payload))
+                    put("keep", effect.keep)
                 }
                 is ProtocolCore.Effect.CancelPut -> {
                     put("type", "cancel_put")

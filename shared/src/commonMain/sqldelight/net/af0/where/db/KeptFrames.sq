@@ -1,0 +1,50 @@
+-- Messages kept after the server acknowledged them, so they can be PUT again if the server's
+-- store loses them (spec §5.4.6): an epoch's transition frame, whose loss would strand every later
+-- message, a scanner's KeyExchangeInit, or the farewell sent on removing a friend. Token and ciphertext only, like Outbox; no keys.
+-- A row is written with its Outbox row (delivered = 0) and marked delivered when that row goes.
+CREATE TABLE KeptFrames (
+    msgId TEXT NOT NULL PRIMARY KEY,
+    friendId TEXT NOT NULL,
+    token TEXT NOT NULL,
+    payloadBlob BLOB NOT NULL,
+    -- Milliseconds, like Outbox.createdAt.
+    createdAt INTEGER NOT NULL,
+    -- 1 for a KeyExchangeInit (released when the inviter is first heard from), 0 for a transition frame or a farewell.
+    isInit INTEGER NOT NULL,
+    delivered INTEGER NOT NULL DEFAULT 0,
+    -- The store generation (§10.2) the last successful PUT reported; NULL if it reported none.
+    generation TEXT
+);
+
+insertKept:
+INSERT INTO KeptFrames(msgId, friendId, token, payloadBlob, createdAt, isInit)
+VALUES (?, ?, ?, ?, ?, ?);
+
+markDelivered:
+UPDATE KeptFrames SET delivered = 1, generation = ? WHERE msgId = ? AND friendId = ?;
+
+setGeneration:
+UPDATE KeptFrames SET generation = ? WHERE msgId = ? AND friendId = ?;
+
+getDelivered:
+SELECT * FROM KeptFrames WHERE delivered = 1 ORDER BY rowid ASC;
+
+-- Delivered frames whose last PUT reported a generation other than :current (NULL matches NULL).
+getDeliveredNotAt:
+SELECT * FROM KeptFrames WHERE delivered = 1 AND generation IS NOT :current ORDER BY rowid ASC;
+
+deleteByFriendIdAndToken:
+DELETE FROM KeptFrames WHERE friendId = ? AND token = ?;
+
+deleteByFriendId:
+DELETE FROM KeptFrames WHERE friendId = ?;
+
+deleteInitsForFriend:
+DELETE FROM KeptFrames WHERE friendId = ? AND isInit = 1;
+
+-- Inits past the invite's lifetime, anything past the server's retention (§5.4.6 item 2).
+deleteExpired:
+DELETE FROM KeptFrames WHERE (isInit = 1 AND createdAt < :initCutoff) OR createdAt < :retentionCutoff;
+
+deleteAll:
+DELETE FROM KeptFrames;
