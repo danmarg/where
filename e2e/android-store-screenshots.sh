@@ -89,7 +89,7 @@ clean_status_bar() {
   demo enter
   demo clock -e hhmm 0941
   demo battery -e level 100 -e plugged false
-  demo network -e wifi show -e level 4
+  demo network -e wifi show -e level 4 -e fully true # else the icon has a "!" (no internet)
   demo network -e mobile show -e datatype none -e level 4
   demo notifications -e visible false
 }
