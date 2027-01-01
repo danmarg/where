@@ -480,14 +480,16 @@ The sender can't notice either loss, because its outbox (the Outbox WAL, §2.2; 
 
 1. **What is kept.** The transition message of each sending epoch, except the responder's bootstrap epoch (`prev_send_token == send_token`, §5.4.3), where the first message isn't a transition. And a scanner's `KeyExchangeInit`. A kept copy is the outbox row itself (token and ciphertext, no keys), written in the same transaction as the outbox row and marked delivered, rather than deleted, when the server acknowledges it. Delivered copies are not part of the outbox for anything else: they don't block new messages, and they aren't posted again by the normal outbox flush.
 2. **When it is released.**
-   - A kept transition message goes at send-side retirement (§5.4.3), in the same transaction, because retirement is exactly the proof that the peer read it. So a sender holds at most one per session: it starts a new epoch only after reading the peer's new DH key, which retires the previous one.
-   - A kept `KeyExchangeInit` goes when the scanner first authenticates a frame from the inviter, or once the inviter can no longer be holding the invite (`expires_at` + 600 s, §4.2, or 48 h after the scan for an invite without `expires_at`).
-   - Removing a friend deletes its kept copies.
+   - A kept transition message goes at send-side retirement (§5.4.3), in the same transaction, because retirement is exactly the proof that the peer read it.
+   - A kept `KeyExchangeInit` goes when the scanner first authenticates a frame from the inviter, or once the inviter can no longer be holding the invite: 48 h + 600 s after the scan at the latest, since `expires_at` is at most 48 h after the invite was made (§4.2).
+   - Removing a friend keeps its kept copies, like its outbox (§5.7.2): the farewell may sit on a token the peer learns only from a kept transition message. They go by the other rules here.
+
+   So a sender holds at most one kept copy per peer. It starts a new epoch only after reading the peer's new DH key, which retires the previous epoch's copy, and the scanner's first epoch starts only after it has read the inviter's first frame, which releases its `KeyExchangeInit`.
    - A copy older than `MAILBOX_RETENTION_SECONDS` goes too. The server would have expired the original by then, so re-PUTting it would bring back a message past retention (§10.2), and a session that lost it that long ago needs a re-pair anyway.
 3. **When it is posted again.** A sender MAY re-PUT a kept copy at any time, with the same `msgId`. It MUST re-PUT it when a successful (2xx) mailbox response reports a different store generation (§10.2) from the one stored with the copy, and then stores the new one. The stored value is whatever the copy's last successful PUT returned, and "no header" counts as a value: a copy stored under a generation re-PUTs when a response arrives without one (a rollback to a server that predates generations), and a copy stored without one re-PUTs once when the server starts sending it. Non-2xx responses are ignored, since a proxy in front of the server may answer them without the header.
 
-   Order doesn't matter. Nothing is posted to a kept copy's token after the copy: the rest of its epoch goes to the new send token, and the next transition message needs the peer's next DH key, whose arrival retires the copy. So a re-PUT landing after newer messages can't change what the receiver reads, or in what order. A re-PUT changes nothing on the receiving side:
-   - If the store still holds the message or its dedup record, the PUT is a no-op.
+   Order doesn't matter. There is at most one kept copy per peer (item 2), and nothing is posted to its token after it: the rest of its epoch goes to the new send token, and the next transition message needs the peer's next DH key, whose arrival retires the copy. So a re-PUT landing after newer messages can't change what the receiver reads, or in what order. A re-PUT changes nothing on the receiving side:
+   - If the store still holds the message or its dedup record, the PUT is a no-op. This relies on §10.2: a store that keeps a post's dedup record also keeps the post itself until it is acknowledged.
    - If the store lost both, the PUT queues it again. The receiver reads it as if it were new, ratchets to the new token (§5.4.2), and treats any other lost messages as a gap (§5.3).
    - If the receiver already read it, the copy lands on a token the receiver no longer polls (§5.4.2), and expires.
 
@@ -935,6 +937,7 @@ The server maintains a persistent map of **mailboxes** indexed by 16-byte routin
    - Keep the record that `msgId` was seen for 7 days, independently of the message. It only has to cover retries, and it is the one record kept after a message is read (§2.1.1). A retry whose message is still queued MUST NOT queue it again, even when its record has expired. A retry after both have gone queues it again; the receiver drops that copy as a replay (§8.3.1).
    - The server MUST durably persist the payload before returning `204 No Content`. Clients treat any non-2xx response as delivery failure and retain the outbox for retry.
    - "Durably" holds within one store generation (item 4): a store restored from a backup or rolled back may have lost acknowledged posts, and it then reports a new generation.
+   - Whatever a store loses, it MUST NOT keep a post's dedup record (item 1) while losing the post itself before it was acknowledged. Writing the post no later than its record, and restoring from a consistent point in time, is enough. Otherwise the record would turn a recovering re-PUT (§5.4.6) into a no-op.
 
 2. **GET /inbox/{token}:**
    - Return up to 50 messages from the front of the queue. **Does not delete them.**
@@ -945,6 +948,7 @@ The server maintains a persistent map of **mailboxes** indexed by 16-byte routin
 
 4. **Store generation.** Every response to a mailbox request carries a `Where-Store-Generation` header: an opaque string of at most 64 characters, the same for every client and every token.
    - The server MUST change it whenever the store may have lost a post it acknowledged: a restore from a backup, a rollback to an older store, or a move to a different store.
+   - Every server instance sharing one store MUST report the same value at the same time. Otherwise clients routed between instances would see it change on every request.
    - It MAY change it more often. A new random value each time the server starts is enough: a spurious change costs only a round of no-op re-PUTs (§5.4.6).
    - A client compares the value with the one returned with each kept copy's last PUT (§5.4.6). A response without the header, after the client has seen one, counts as a change: it may come from an older server that doesn't know about generations.
 
