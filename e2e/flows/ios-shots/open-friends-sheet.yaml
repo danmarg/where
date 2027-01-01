@@ -1,0 +1,19 @@
+# Opens the Friends sheet. The first tap after launch is sometimes dropped on the simulator, so
+# tap again only if the sheet didn't open (a tap while it's open could dismiss it).
+appId: net.af0.WhereApp
+---
+- tapOn:
+    id: "person.2.fill"
+- extendedWaitUntil:
+    visible: "Invite"
+    timeout: 10000
+    optional: true
+- runFlow:
+    when:
+      notVisible: "Invite"
+    commands:
+      - tapOn:
+          id: "person.2.fill"
+- extendedWaitUntil:
+    visible: "Invite"
+    timeout: 15000

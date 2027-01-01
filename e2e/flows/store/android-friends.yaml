@@ -1,0 +1,26 @@
+# The friends sheet (half expanded, over the map), with Bob's location received.
+appId: net.af0.where
+---
+- launchApp:
+    stopApp: false
+# After a restart, a slow emulator takes a while to draw the map and buttons.
+- extendedWaitUntil:
+    visible: "Sharing"
+    timeout: 60000
+- repeat:
+    times: 3
+    while:
+      notVisible: " ?Invite"
+    commands:
+      - tapOn:
+          text: "[0-9]+"
+          rightOf: "You"
+          optional: true
+      - extendedWaitUntil:
+          visible: " ?Invite"
+          timeout: 20000
+          optional: true
+- extendedWaitUntil:
+    visible: "Bob"
+    timeout: 15000
+- waitForAnimationToEnd

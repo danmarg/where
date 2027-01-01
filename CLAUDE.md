@@ -142,6 +142,9 @@ The `/Volumes/Ext` external drive is used on the dev machine for all large cache
 ./compat-test.sh            # last release's CLI vs this checkout: upgrade in place + cross-version pairing
 e2e/ios-upgrade-test.sh     # last release's iOS app → this checkout's, on a fresh simulator (macOS, Maestro)
 e2e/android-upgrade-test.sh # same for Android, on a booted google_apis emulator (Maestro)
+e2e/ios-screenshots.sh ios-shots/licenses.yaml /tmp/shots   # iOS simulator screenshots from a Maestro flow
+e2e/ios-store-screenshots.sh /tmp/shots       # the App Store listing's screenshots (DEVICE=iPad... for iPad)
+e2e/android-store-screenshots.sh /tmp/shots   # the same for Play/F-Droid, on a booted emulator (FLAVOR=gms|fdroid)
 ```
 
 The app upgrade tests (`.github/workflows/app-e2e.yml`) build the last `v*` release and this
@@ -157,6 +160,13 @@ location on an emulator is unreliable, so a second job (`E2E_FLAVOR=gms`) runs t
 everything that doesn't need the app to see a fix (not its own sends, Doze or reboot). They run nightly (also upgrading from the release before
 last; like the other nightlies, skipped when main hasn't changed since the last scheduled run, via `nightly-gate.yml`), on PRs touching the apps, and on demand (`gh workflow run app-e2e.yml -f which=android`,
 optionally `-f base_ref=<tag>`). UI steps are Maestro flows in `e2e/flows/`.
+
+Without a Mac, `gh workflow run ios-screenshots.yml --ref <branch> -f flow=ios-shots/<flow>.yaml`
+runs `e2e/ios-screenshots.sh` on a GitHub macOS runner (~20 min) and uploads the screenshots as
+the `ios-screenshots` artifact (`gh run download <id> -n ios-screenshots`). It builds the branch
+it runs on (which must contain the workflow); screenshot flows live in `e2e/flows/ios-shots/`.
+The store listings' screenshots come from `store-screenshots.yml` the same way (all four stores'
+sets, from the apps paired with the CLI; flows in `e2e/flows/store/`); see RELEASING.md.
 
 The E2EE crypto library tests live in `shared/src/commonTest/kotlin/net/af0/where/e2ee/`
 and run on the JVM target via `:shared:jvmTest` and on the iOS simulator via

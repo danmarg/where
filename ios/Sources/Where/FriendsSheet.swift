@@ -26,6 +26,30 @@ struct FriendsSheet: View {
         return "\(version) (\(build)) · \(commit)"
     }
 
+    @Environment(\.openURL) private var openURL
+
+    private var buildDescriptionText: some View {
+        Text(Self.buildDescription)
+            .font(.caption2.monospaced())
+            .foregroundStyle(.secondary)
+            .textSelection(.enabled)
+    }
+
+    /// The licenses live in Where's page in Settings.app (Settings.bundle); this opens it.
+    /// Settings.bundle pages don't exist for iOS apps running on a Mac ("Designed for iPad"), so
+    /// this only works because the app isn't offered on Mac. If that changes, show the licenses
+    /// in-app there (e.g. when `ProcessInfo.processInfo.isiOSAppOnMac`).
+    private var licensesLink: some View {
+        Button(MR.strings().open_source_licenses.localized()) {
+            if let url = URL(string: UIApplication.openSettingsURLString) {
+                openURL(url)
+            }
+        }
+        .font(.caption2)
+        .buttonStyle(.borderless)
+        .frame(minHeight: 44) // a usable tap target, even though it reads as a small text link
+    }
+
     @State private var friendToRemove: Shared.FriendEntry? = nil
     @State private var friendToRename: Shared.FriendEntry? = nil
     @State private var newFriendName: String = ""
@@ -150,16 +174,21 @@ struct FriendsSheet: View {
                         }
                     }
                 }
+                // A row styled like a footer (clear background), so there's no empty section block.
                 Section {
-                    NavigationLink(destination: AcknowledgementsView()) {
-                        Text(MR.strings().open_source_licenses.localized())
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline) {
+                            buildDescriptionText
+                            Spacer(minLength: 8)
+                            licensesLink
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            buildDescriptionText
+                            licensesLink
+                        }
                     }
-                } footer: {
-                    Text(Self.buildDescription)
-                        .font(.caption2.monospaced())
-                        .textSelection(.enabled)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 4, trailing: 20))
                 }
             }
             .navigationTitle(MR.strings().friends.localized())
