@@ -1,0 +1,9 @@
+appId: net.af0.WhereApp
+---
+- retry:
+    maxRetries: 3
+    commands:
+      - tapOn: "Save"
+      - extendedWaitUntil:
+          notVisible: "Name this contact"
+          timeout: 10000
