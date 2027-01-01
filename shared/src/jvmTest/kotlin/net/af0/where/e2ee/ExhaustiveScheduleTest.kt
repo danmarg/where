@@ -37,7 +37,10 @@ import kotlin.test.fail
  * frames (a lost seq-1 frame then strands the session). Not modelled: a network adversary. The server's TTL
  * adds nothing here: within it nothing expires, and past it a kept frame would be released (§5.4.6). What a long absence
  * does to the client's pause, parting keepalive and retention is LongAbsenceTest's job, since that is
- * LocationClient, not ProtocolCore.
+ * LocationClient, not ProtocolCore. Likewise sharing state (a stop, a Keepalive restating it,
+ * §5.7.2) and removal (the farewell, a second kept frame): they live in E2eeManager and
+ * LocationClient, so ScheduleInterleavingPropertyTest covers them, rather than a copy of their rules
+ * here.
  *
  * Bounds: `-Dschedule.depth=N` (default [DEFAULT_DEPTH]; CI runs the default, a nightly job a
  * deeper one). A violation prints its action sequence; `-Dschedule.maxStates` caps the search.

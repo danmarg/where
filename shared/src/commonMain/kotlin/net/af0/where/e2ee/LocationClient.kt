@@ -830,7 +830,8 @@ open class LocationClient(
 
     /**
      * Removes [friendId]. If we were still sharing with them, a StoppedSharing is queued first so
-     * their app shows us as stopped rather than leaving our last pin to go stale. Local only: the
+     * their app shows us as stopped rather than leaving our last pin to go stale; if we weren't,
+     * the farewell restates the stop already sent (same ts), in case it was lost. Local only: the
      * friend's outbox outlives the friend (see [E2eeManager.deleteFriendKeepingOutbox]) and is
      * delivered by [processOrphanedOutboxes] (also run by every poll), which callers should kick
      * off once their UI has updated.
@@ -847,13 +848,15 @@ open class LocationClient(
             // Nothing follows the farewell, so it can safely be dated after everything before it:
             // the receiver lets a Location win a same-second tie (as for a resume right after a
             // pause), and a stuck Location from this second may arrive in the same batch.
+            // Not sharing with them: the farewell restates the stop in force, with its own ts, so a
+            // friend who got that stop sees nothing change (a removal looks like the pause before
+            // it), and one whose copy was lost gets it (§5.7.2). None if we never sent a stop.
             val farewell =
-                if (((sharingEnabled && friend.id !in pausedFriendIds) || stopOwed) &&
-                    !pastRetention(friend)
-                ) {
-                    MessagePlaintext.StoppedSharing(ts = maxOf(currentTimeSeconds(), friend.lastSentTs + 1))
-                } else {
-                    null
+                when {
+                    pastRetention(friend) -> null
+                    (sharingEnabled && friend.id !in pausedFriendIds) || stopOwed ->
+                        MessagePlaintext.StoppedSharing(ts = maxOf(currentTimeSeconds(), friend.lastSentTs + 1))
+                    else -> restatedStopTs(friendId)?.let { MessagePlaintext.StoppedSharing(ts = it) }
                 }
             store.deleteFriendKeepingOutbox(friendId, farewell)
         }

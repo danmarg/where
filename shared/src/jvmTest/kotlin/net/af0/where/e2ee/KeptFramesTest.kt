@@ -339,6 +339,26 @@ class KeptFramesTest {
         }
 
     @Test
+    fun `removing a paused friend whose stop the store lost still leaves them shown as stopped`() =
+        runTest {
+            val p = pair()
+            p.warmUp()
+            p.alice.share(10.0)
+            clock.advanceSeconds(30)
+            p.bob.poll()
+            p.alice.sendStoppedSharingToFriend(p.id)
+            val stopTs = assertNotNull(p.aliceStore.getStopInForce(p.id))
+            // Removed before any Keepalive could restate it; then the store loses the stop.
+            p.alice.removeFriend(p.id, pausedFriendIds = setOf(p.id))
+            p.alice.processOrphanedOutboxes()
+            val kept = p.aliceStore.getDeliveredKeptFrames().map { it.message.msgId }
+            p.server.restore(newGeneration = false) { _, payload -> payload.msgId !in kept }
+            p.bob.poll()
+            p.bob.poll()
+            assertEquals(stopTs, p.bobStore.getFriend(p.id)!!.stoppedAtTs, "the farewell restated the lost stop")
+        }
+
+    @Test
     fun `kept frames past the server's retention are neither re-PUT nor kept`() =
         runTest {
             val p = pair()

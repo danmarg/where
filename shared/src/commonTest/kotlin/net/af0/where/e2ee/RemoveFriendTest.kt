@@ -149,6 +149,24 @@ class RemoveFriendTest {
         }
 
     @Test
+    fun `removing a paused friend restates the stop they already have, unchanged`() =
+        runTest {
+            val p = pairedClients()
+            p.aliceClient.sendLocation(37.0, -122.0)
+            p.bobClient.poll()
+            p.aliceClient.sendStoppedSharingToFriend(p.bobFriendId)
+            p.bobClient.poll()
+            val stoppedAt = assertNotNull(p.bobsViewOfAlice().stoppedAtTs)
+
+            p.aliceClient.removeFriend(p.bobFriendId, pausedFriendIds = setOf(p.bobFriendId))
+            assertEquals(1, p.aliceManager.getOrphanedOutbox().size, "the farewell restating the stop")
+            p.aliceClient.processOutboxes()
+            assertTrue(p.aliceManager.getOrphanedOutbox().isEmpty())
+            p.bobClient.poll()
+            assertEquals(stoppedAt, p.bobsViewOfAlice().stoppedAtTs, "a removal looks like the pause before it")
+        }
+
+    @Test
     fun `removing a friend with sharing off sends nothing new`() =
         runTest {
             val p = pairedClients()
