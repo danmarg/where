@@ -68,6 +68,7 @@ Uses a standard, bidirectional Double Ratchet protocol with X25519 ephemeral key
 ### Server state
 - Mailboxes are persisted in DynamoDB (on-demand, TTL-expired). State survives restarts.
 - Unread session frames are retained for 90 days (`MAILBOX_RETENTION_SECONDS`, shared with the client; other payload types, including `KeyExchangeInit`, 7 days), the longest a device can be away without a re-pair; dedup records (`receivedIds`), the one per-post record kept after a message is read, for 7 days. The client pauses a friend it hasn't heard from for 7 days (`isStale`) and suggests a re-pair after ~88 (`mayNeedRepair`); see `docs/long-absence-recovery.md`.
+- The privacy policy (https://where.af0.net/privacy, `privacy.html` in the `danmarg/where-site` repo) describes this. Any change to what is stored, logged or sent, for how long, where (regions) or to whom (hosting, map or other third parties), or to app permissions, needs the policy updated too. `PrivacyPolicyFactsTest` pins the retention periods and regions; the rest relies on you noticing.
 
 ---
 
