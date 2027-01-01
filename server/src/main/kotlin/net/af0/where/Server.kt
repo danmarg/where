@@ -1430,6 +1430,8 @@ data class ServerState(
     val selfHealthUrl: String? = null,
     /** Where blocking store calls run (never the Netty event loop); injectable so tests can tell. */
     val storeDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /** Per-token and per-IP post counts, logged hourly as histograms only (see [PostRateStats]). */
+    val postRates: PostRateStats = PostRateStats(),
 )
 
 /**
@@ -1589,6 +1591,13 @@ fun Application.module(state: ServerState = ServerState()) {
         }
     }
 
+    launch(Dispatchers.Default) {
+        while (isActive) {
+            delay(PostRateStats.WINDOW_MS)
+            auditLog.info(state.postRates.snapshotAndReset().format("the last hour"))
+        }
+    }
+
     if (state.healthcheckPingUrl != null) {
         val healthcheckClient =
             HttpClient(CIO) {
@@ -1640,6 +1649,8 @@ fun Application.module(state: ServerState = ServerState()) {
             }
             val accepted = withContext(state.storeDispatcher) { state.mailbox.post(token, payload, msgId) }
             if (!accepted) return@put call.respond(HttpStatusCode.TooManyRequests)
+            val type = (payload["type"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            state.postRates.record(token, ip, sessionFrame = type == SESSION_FRAME_TYPE)
             call.respond(HttpStatusCode.NoContent)
         }
 
