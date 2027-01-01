@@ -95,12 +95,42 @@ platform :ios do
       # it finds a file for and leaves everything else (name, keywords, ...) - still managed
       # manually in App Store Connect - untouched; see deliver's upload_metadata.rb
       # load_from_filesystem.
+      # Screenshots go up separately, with upload_screenshots.
       skip_screenshots: true,
       submit_for_review: false,
       # Skip deliver's "Does the Preview.html look okay?" prompt, which crashes the lane when
       # run non-interactively; nothing is submitted (above) so there's no review to protect.
       force: true,
       precheck_include_in_app_purchases: false,
+    )
+  end
+
+  desc "Replace the App Store screenshots of the version being prepared for submission with " \
+       "fastlane/screenshots/ (from the Store screenshots workflow; see RELEASING.md)"
+  lane :upload_screenshots do
+    # overwrite_screenshots deletes every device's set in the locale, not just those with new
+    # files here, and a workflow run can succeed for iPhone but not iPad. So upload all or nothing.
+    screenshots_dir = File.expand_path("screenshots", __dir__)
+    expected = ["iPhone", "iPad"].product(["1-map", "2-invite", "3-name", "4-friends"])
+      .map { |device, scene| "en-US/#{device}-#{scene}.jpg" }
+    missing = expected.reject { |f| File.size?(File.join(screenshots_dir, f)) }
+    unless missing.empty?
+      UI.user_error!("Missing from #{screenshots_dir}: #{missing.join(', ')}. Nothing was uploaded: " \
+                     "it would have deleted the App Store's current ones without replacing them.")
+    end
+
+    upload_to_app_store(
+      api_key: asc_api_key,
+      # Needs a version in "Prepare for Submission" (`release` creates one); deliver picks the
+      # device of each screenshot from its size.
+      screenshots_path: screenshots_dir,
+      overwrite_screenshots: true,
+      skip_binary_upload: true,
+      skip_metadata: true,
+      skip_app_version_update: true,
+      submit_for_review: false,
+      run_precheck_before_submit: false,
+      force: true,
     )
   end
 
