@@ -65,9 +65,11 @@ today. We'll set:
 - Compaction levels above L0 (defaults L1 30 s, L2 5 min, L3 1 h) add their own uploads. L1 at the
   default 30 s is another ~86k/month, so we'll raise it to a few minutes.
 
-With that, the backup costs roughly $1–2/month on S3. On Cloudflare R2, whose free tier covers
-1M write operations a month, it's free. Whichever provider we use, the total stays flat as traffic
-grows.
+With that, the backup costs roughly $1–2/month on S3, or nothing on **Cloudflare R2, the chosen
+target**. R2's free tier covers 10 GB of storage and 1M write and 10M read operations a month,
+with no egress fees (a restore is free). It speaks the S3 API Litestream uses, and it offers
+EU-jurisdiction buckets. It means a second vendor account, but once DynamoDB is gone the server
+needs no AWS credentials at all.
 
 **So is it always cheaper?** At any traffic one machine can serve, yes: about $2–3/month flat,
 against DynamoDB growing linearly from $18. The two exceptions are a misconfigured Litestream (the
@@ -155,12 +157,34 @@ local development.
   Litestream's replica is at most `sync-interval` (10 s) plus upload time behind. Recovery is a
   new volume and machine, with Litestream restoring from the replica on boot. That takes minutes,
   and clients see connection errors meanwhile and keep their outbox.
-- **What 10 s of lost posts means:** the sender got `204` and dropped the message from its outbox.
-  A lost Location or Keepalive is a gap the ratchet tolerates (skipped keys, up to
-  `MAX_SKIPPED_KEYS`). A lost DH-transition frame (§5.4.1) or `KeyExchangeInit` can break that one
-  session until a re-pair. This is weaker than DynamoDB, which replicates across availability
-  zones before acknowledging. Rare host loss times a 10 s window makes this an accepted risk; the
-  spec's "MUST durably persist" (§10.2) should say "to local disk, replicated within seconds".
+- **What lost posts mean: a blocker until the protocol heals them.** The sender got `204` and
+  dropped the message from its outbox. A lost Location or Keepalive within an epoch is a gap the
+  ratchet tolerates (skipped keys, up to `MAX_SKIPPED_KEYS`). A lost **transition frame** (the
+  first message of a new sending epoch, §5.4.1) is not: the receiver only learns the sender's new
+  token by reading it, so it never sees anything the sender posts afterwards. That direction of
+  the friendship stays dead until a re-pair, and the spec already says so (§5.4.5: "the
+  token-transition message is gone and the session will permanently desync"). Transition frames
+  aren't rare. When both friends share, nearly every message follows a reply carrying a new DH
+  key, so most posts start an epoch. A restore that loses 10 s (~20 posts) could break up to
+  ~20 friendship directions. A lost `KeyExchangeInit` breaks that pairing the same way.
+  DynamoDB avoids this by replicating across availability zones before acknowledging; Litestream
+  replicates after.
+- **Prerequisite: senders re-post unconfirmed transition frames.** The client already learns when
+  the peer has read a transition frame: that's the ratchet proof that cancels its put
+  (`Effect.CancelPut` in `ProtocolCore`, §5.4.3). Keep a copy of the frame after a `204` until
+  that proof arrives (in its own record, not the outbox: a non-empty outbox changes send gating), and re-post it with each later send (same `msgId`). While the server
+  still holds it, the re-post is a dedup hit: no write. If the server lost it, the re-post puts it
+  back, the receiver reads it, ratchets to the new token, and the messages lost from the window
+  are ordinary skipped-key gaps. A re-post after the receiver already read it is a replay the
+  receiver drops (§8.3.1). Do the same for a `KeyExchangeInit` until the inviter's first frame
+  arrives. This also covers a DynamoDB failure, a restored backup and operator error, so it's
+  worth doing whatever the store. It's a client change that needs a spec update, the schedule
+  tests (`ScheduleInterleavingPropertyTest`, `ExhaustiveScheduleTest`) extended with a "server
+  loses acknowledged posts" fault, and enough rollout (as with #506) before the server switches.
+- **Until then:** after a host failure, wait for the volume to come back rather than restoring from
+  the replica, unless the volume is actually lost. With the prerequisite in place, restoring is
+  harmless and the spec's "MUST durably persist" (§10.2) can say "to local disk, replicated
+  within seconds".
 - **Backup lag alarm:** the health endpoint (or the dead-man's-switch ping) should fail if
   Litestream hasn't uploaded for several minutes, so a broken backup doesn't go unnoticed until
   it's needed.
@@ -210,12 +234,13 @@ stores for weeks, as the Redis → DynamoDB move did.
    Run the `DynamoMailboxStateTest` behaviour cases against it too: dedup, expired-row replacement,
    the depth cap, drain order, malformed payloads and acks. Add a crash test that kills the process
    mid-transaction and reopens the database.
-2. **Infrastructure, idle.** Create the volume and bucket, add Litestream to the image as the
+2. **Infrastructure, idle.** Create the volume and an R2 bucket (EU jurisdiction) with a token scoped to it, add Litestream to the image as the
    entrypoint wrapper (`litestream replicate -exec /app/bin/server`, with
    `litestream restore -if-db-not-exists -if-replica-exists` before it), deploy with the store
    still `dynamo`. Run a restore drill: delete a scratch volume's database and check it comes back
    from the replica.
-3. **Cutover** (a `server-v*` release): on startup with `MAILBOX_STORE=sqlite` and an empty
+3. **Cutover**, only after the transition-frame re-post ([Durability](#durability)) is in
+   most installs, (a `server-v*` release): on startup with `MAILBOX_STORE=sqlite` and an empty
    database, scan both DynamoDB tables into SQLite (decoding compact items with
    `CompactPayload.decode`) before binding the port, then serve from SQLite. The machine is down for
    the scan, about a minute, and posts during it are retried by clients. Check the row counts
@@ -229,11 +254,8 @@ stores for weeks, as the Redis → DynamoDB move did.
 
 ## Open questions
 
-- **Backup target:** S3 in the existing account (one bill, IAM already set up, ~$1–2/month) or
-  Cloudflare R2 (free at this volume, another vendor)? Tigris, Fly's object storage, is the third
-  option.
-- **`sync-interval`:** 10 s costs ~$1.40/month on S3 and risks 10 s of posts. 5 s doubles the cost
-  and halves the window.
+- **`sync-interval`:** with the prerequisite in place, the window only costs skipped-key gaps, so
+  10 s is fine. On R2, 1 s (~2.6M writes/month) would cost about $7/month beyond the free tier.
 - **The unread backlog.** 174k unread messages is large for ~300 devices. They're probably posts to
   friends whose device stopped polling, which senders keep sending to (throttled to one per 5 min)
   for 7 days until `isStale` pauses them. That's up to ~2,000 writes per dead friendship. It's
