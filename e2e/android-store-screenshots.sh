@@ -134,8 +134,9 @@ adb shell cmd overlay enable-exclusive --category com.android.internal.systemui.
   echo "couldn't switch to gesture navigation" >&2
 # A tablet (600dp+ wide) keeps the launcher's taskbar, app icons and all, on screen over apps
 # even then; without a launcher there's none.
-size=$(adb shell wm size | tr -d '\r' | awk '{print $NF}')
-dpi=$(adb shell wm density | tr -d '\r' | awk '{print $NF}')
+# (wm prints the physical value, then any override.)
+size=$(adb shell wm size | tr -d '\r' | awk 'NF {v = $NF} END {print v}')
+dpi=$(adb shell wm density | tr -d '\r' | awk 'NF {v = $NF} END {print v}')
 echo "screen: $size at ${dpi}dpi"
 w=${size%x*} h=${size#*x}
 if [ $(((w < h ? w : h) * 160 / dpi)) -ge 600 ]; then
