@@ -188,6 +188,10 @@ The server returns a `Where-Store-Generation` response header on mailbox request
 that changes whenever the store might have lost acknowledged writes.
 - **Simplest version:** a new random value on every boot. Deploys are rare, and the only cost of a
   spurious change is a round of dedup-hit re-PUTs.
+  - With `auto_stop_machines` and `min_machines_running = 0`, auto-starts also count as boots.
+    Check how often the machine actually stops (`fly machine status` events).
+  - Don't store the generation in the database to avoid that: a restore would bring the old value
+    back, which is exactly the case it has to catch.
 - **Old clients:** ignore the header.
 - **What it is:** an HTTP API addition, not a protocol message change.
 
@@ -217,11 +221,19 @@ posts.
   frame's loss breaks routing, but a lost stop that isn't a transition frame leaves the receiver
   showing the friend's last pin as current indefinitely. Keepalives keep the friendship from going
   stale, and the owed-stop retry is cleared once the stop is queued (`LocationClient.kt` around
-  424–438). Keeping the latest stop until a later ratchet confirms it costs one more row.
+  424–438).
+  - **The hazard:** the receiver takes the sharing state from the later batch (§5.7.2), not from
+    the epoch. So a re-PUT stop that lands after a newer Location would undo a resume.
+  - **Releasing it:** the stop copy is released as soon as any later Location to that friend is
+    queued, as well as by the ratchet proof.
+  - **Ordering after a generation change:** outstanding copies are re-PUT before anything new is
+    sent to that friend. A stop copy that's still outstanding is then, by construction, the
+    friend's latest sharing state.
 
 **Re-PUT rule:**
-- **When:** when the store generation differs from the one recorded at the copy's last PUT.
-  Nothing is re-PUT routinely.
+- **When:** when the store generation differs from the one recorded at the copy's last PUT, or
+  when the header is missing after the client has seen one (a rollback to a server without it).
+  Nothing is re-PUT routinely, and re-PUTs go before any new send to that friend.
 - **Eligibility:** a copy is eligible only once its own outbox row is gone (A.1). Otherwise it
   could overtake an older frame still queued for the same token, and in-order delivery (§5.4.3)
   would break.
@@ -253,8 +265,9 @@ change), but the wire format and `protocol_version` don't change.
   on duplicate" isn't needed).
 
 **Rollout:** per sender, with no coordination. Receivers need no change. An upgraded Bob protects
-the Bob → Alice direction whatever Alice runs. On DynamoDB the client change costs nothing until a
-generation change, so it can ship before, with or after the cutover.
+the Bob → Alice direction whatever Alice runs. On DynamoDB the client change costs little: the
+header has to be deployed there first, and each re-PUT after a generation change is a consistent
+`GetItem` that counts against `checkPost`. So it can ship before, with or after the cutover.
 
 ### What gets simpler
 
@@ -340,8 +353,27 @@ recovery is off), so a delete there is final. SQLite adds places where deleted r
 3. **Fly's volume snapshots,** while kept (1 day, see Durability).
 
 The stored data is what DynamoDB holds today: opaque ciphertexts, routing tokens, msgIds and
-timestamps. §2.1.1 and §10.2 get one sentence: encrypted backups of the server store keep deleted
-data for up to ~48 h. The bucket gets its own credentials, scoped to that bucket.
+timestamps.
+
+**The backups aren't encrypted by us.** Litestream v0.5 removed the client-side (age) encryption
+that v0.3 had, and the [migration guide](https://litestream.io/docs/migration/) gives no date
+for its return. R2 encrypts at rest, but with Cloudflare's keys. So Cloudflare becomes a party in
+§2.1.1's metadata threat model. It would hold up to ~48 h of routing tokens, msgIds and timestamps
+(the ciphertexts are end-to-end encrypted regardless). After cleanup it replaces AWS, which holds
+all of that today. The options, an owner decision:
+
+- **Accept it.** The parties become Fly (live data, as today) and Cloudflare (48 h of history),
+  instead of Fly and AWS.
+- **Keyed tokens.** Store `HMAC(server_key, token)` and `HMAC(server_key, msg_id)` instead of the
+  raw values, with the key in a Fly secret. The server computes the same HMAC on each request, so
+  lookups work unchanged. Without the key, the backups link nothing to what's on the wire. It's
+  cheap, and it also protects a stolen volume.
+- **SQLCipher** for whole-database encryption. Litestream compatibility is unverified; it's
+  heavier than keyed tokens.
+
+§2.1.1 and §10.2 get one or two sentences: backups of the server store keep deleted data for up
+to ~48 h with the backup provider, and what that data is (raw or keyed tokens). The bucket gets
+its own credentials, scoped to that bucket.
 
 ### Scaling
 
@@ -408,8 +440,9 @@ Redis → DynamoDB move did.
       as a one-off `fly machine run` against the volume first.
    5. **Watch afterwards:** the post-rate log and 5xx, for an hour.
 4. **Keep DynamoDB untouched for two weeks.**
-   - Rolling back means redeploying the previous tag. Posts that were made after cutover and are
-     still unread exist only in SQLite, so a rollback drops them.
+   - Rolling back means redeploying the **step-2 release** (DynamoDB, with the store-generation
+     header), not anything older, so clients with the keep see the generation change. Posts that
+     were made after cutover and are still unread exist only in SQLite, so a rollback drops them.
    - The new store generation prompts senders with the keep to re-PUT, so they heal. The rest may
      need re-pairs.
    - So rollback is for emergencies only, consistent with not supporting downgrades. A reverse
@@ -423,8 +456,12 @@ Redis → DynamoDB move did.
   transition keep relies on. It replaces re-PUTting on every poll.
 - **The auto-restore policy:** "creating a volume is the restore decision" plus a loud log line, or
   a flag that must be set before the entrypoint restores.
-- **Keeping the latest `StoppedSharing`** alongside the transition frame (one more kept row), or
-  accepting that a lost stop can leave a stale pin showing as current.
+- **Keeping the latest `StoppedSharing`** alongside the transition frame, or accepting that a lost
+  stop can leave a stale pin showing as current. Keeping it needs the release-on-later-Location
+  and re-PUT-before-send rules above, or a re-PUT stop could undo a resume.
+- **Backup metadata exposure:** R2 holds unencrypted tokens, msgIds and timestamps for ~48 h
+  (Litestream v0.5 has no client-side encryption). Accept it, or store keyed (HMAC) tokens and
+  msgIds; see [Retention](#retention-and-privacy).
 
 ## Open questions
 
@@ -455,3 +492,6 @@ Redis → DynamoDB move did.
     and DynamoDB cost, and removes the rollout-order tension.
   - Treat auto-restore as a runbook decision, not a gate.
   - Guard against two writers replicating to one path.
+  - Second pass: a kept stop could undo a resume (release rules added); rollback must target a
+    release that sends the header; Litestream v0.5 doesn't encrypt backups (now an owner
+    decision).
