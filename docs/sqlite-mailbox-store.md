@@ -169,18 +169,30 @@ local development.
   ~20 friendship directions. A lost `KeyExchangeInit` breaks that pairing the same way.
   DynamoDB avoids this by replicating across availability zones before acknowledging; Litestream
   replicates after.
-- **Prerequisite: senders re-post unconfirmed transition frames.** The client already learns when
-  the peer has read a transition frame: that's the ratchet proof that cancels its put
-  (`Effect.CancelPut` in `ProtocolCore`, §5.4.3). Keep a copy of the frame after a `204` until
-  that proof arrives (in its own record, not the outbox: a non-empty outbox changes send gating), and re-post it with each later send (same `msgId`). While the server
-  still holds it, the re-post is a dedup hit: no write. If the server lost it, the re-post puts it
-  back, the receiver reads it, ratchets to the new token, and the messages lost from the window
-  are ordinary skipped-key gaps. A re-post after the receiver already read it is a replay the
-  receiver drops (§8.3.1). Do the same for a `KeyExchangeInit` until the inviter's first frame
-  arrives. This also covers a DynamoDB failure, a restored backup and operator error, so it's
-  worth doing whatever the store. It's a client change and a spec behaviour change (no wire format
-  change), with the schedule tests (`ScheduleInterleavingPropertyTest`, `ExhaustiveScheduleTest`)
-  extended with a "server loses acknowledged posts" fault.
+- **The fix: keep the transition frame until the peer has read it.** This is already designed
+  and reviewed as Appendix A.1 of `docs/long-absence-recovery.md` (deferred there because
+  30-day, then 90-day, retention covered long absences). The sender keeps a copy of each epoch's
+  transition frame (a `TransitionKeep` row, written in the same transaction as the encrypt and
+  outbox insert) until the ratchet proves the peer read it (the same event that emits
+  `Effect.CancelPut`, §5.4.3), and re-PUTs it with `msgId = sha256(ct)`. It's only eligible once
+  its own outbox row is gone, so it can't overtake an older frame still queued for the same token.
+  While the server still holds it, a re-PUT is a dedup hit with no write. If the server lost it,
+  the re-PUT restores it, the receiver ratchets to the new token, and the other lost frames are
+  ordinary skipped-key gaps. If the receiver already read it, the copy lands on a token it no
+  longer polls and expires. A.2 recommends putting it in `ProtocolCore` so the exhaustive and
+  property tests check the real rule; that regenerates the golden transcript but changes no wire
+  format. Differences for this purpose:
+  - **When to re-PUT:** A.1 re-PUTs every 3 days and on the writer's return, aimed at retention
+    expiry. Server loss needs a faster cadence. Re-PUT on the poll after a `204` and then on each
+    poll until released would be about one dedup read per outstanding frame per poll. That's free
+    on SQLite.
+  - **Server changes:** A.1's "dedup honours expiry" and "touch on duplicate" are for continuous
+    presence across retention expiry, not for this. Neither is needed here. After a loss the
+    dedup record is gone too, so the re-PUT inserts.
+  - **`KeyExchangeInit`:** not covered by A.1. The scanner keeps it until the inviter's first
+    frame arrives.
+  - The schedule tests (`ScheduleInterleavingPropertyTest`, `ExhaustiveScheduleTest`) gain a
+    "server loses acknowledged posts" fault.
 - **It rolls out per sender, with no coordination.** Receivers need no change: a re-post is either
   a dedup hit that never reaches them, or it restores a frame they never read. A receiver that did
   read it has retired that token and never polls it again, so the copy just expires. An upgraded
@@ -191,6 +203,12 @@ local development.
   the replica, unless the volume is actually lost. With the prerequisite in place, restoring is
   harmless and the spec's "MUST durably persist" (§10.2) can say "to local disk, replicated
   within seconds".
+- **Why not replicate synchronously instead:** SQLite writes one file, and a Fly machine mounts
+  one volume, so a second copy means a second machine and a network protocol. Synchronous options
+  are Raft clusters (rqlite, dqlite), which need three machines to survive one failure, and
+  replication ops of their own. LiteFS and Litestream are asynchronous. Holding each `204` until
+  Litestream has uploaded would mean reaching into Litestream's internals. Making the protocol
+  tolerate a lost frame is cheaper and covers more failures.
 - **Backup lag alarm:** the health endpoint (or the dead-man's-switch ping) should fail if
   Litestream hasn't uploaded for several minutes, so a broken backup doesn't go unnoticed until
   it's needed.
