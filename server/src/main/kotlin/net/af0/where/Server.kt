@@ -108,7 +108,7 @@ internal const val MAILBOX_TTL_MS = MAILBOX_RETENTION_SECONDS * 1000L
  * How long a message's dedup record is kept: only long enough for retries, since these records
  * (one per post, kept after the message is read) are the server's lasting traffic log (§2.1.1, §10.2).
  */
-private const val RECEIVED_IDS_TTL_MS = 7 * 24 * 60 * 60 * 1000L
+internal const val RECEIVED_IDS_TTL_MS = 7 * 24 * 60 * 60 * 1000L
 
 /**
  * How long an unread message other than a session frame is kept. A KeyExchangeInit only matters
