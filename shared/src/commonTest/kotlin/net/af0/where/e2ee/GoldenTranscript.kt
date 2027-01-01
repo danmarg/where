@@ -30,7 +30,7 @@ object GoldenTranscript {
     const val FILE = "where-v1-transcript.json"
 
     /** Bumped when the transcript's format or scenario changes; independent of the protocol version. */
-    const val VECTORS_VERSION = 4
+    const val VECTORS_VERSION = 5
     const val START_MILLIS = 1_767_225_600_000L // 2026-01-01T00:00:00Z
     const val STEP_MILLIS = 1_000L
     val SEEDS = mapOf(ALICE to "where-golden-v1/alice", BOB to "where-golden-v1/bob")
@@ -246,6 +246,7 @@ object GoldenTranscript {
                     put("mailbox", effect.mailbox)
                     put("msg_id", effect.payload.msgId)
                     put("body", body(effect.payload))
+                    put("keep", effect.keep)
                 }
                 is ProtocolCore.Effect.CancelPut -> {
                     put("type", "cancel_put")

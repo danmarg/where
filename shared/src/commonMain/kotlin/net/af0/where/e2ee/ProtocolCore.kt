@@ -66,8 +66,15 @@ internal object ProtocolCore {
 
     /** Mailboxes are named by their token in hex, as the server and the outbox see them. */
     sealed class Effect {
-        /** Post [payload] to [mailbox] (`PUT /inbox/{mailbox}/{payload.msgId}`), retrying until it lands. */
-        data class Put(val mailbox: String, val payload: MailboxPayload) : Effect()
+        /**
+         * Post [payload] to [mailbox] (`PUT /inbox/{mailbox}/{payload.msgId}`), retrying until it lands.
+         *
+         * With [keep], the interpreter also keeps a copy after the PUT lands, and re-PUTs it if the
+         * server's store generation changes, because losing this message would strand every later
+         * one (§5.4.6): an epoch's transition frame (released by [CancelPut] for its mailbox) or a
+         * scanner's KeyExchangeInit (released once the inviter is heard from, or the invite lapses).
+         */
+        data class Put(val mailbox: String, val payload: MailboxPayload, val keep: Boolean = false) : Effect()
 
         /**
          * Drop the sender's queued [Put]s for [mailbox], its previous send token (§5.4.3). The
@@ -165,7 +172,7 @@ internal object ProtocolCore {
                 encryptedName = init.encryptedName,
                 suggestedName = event.suggestedName,
             )
-        return Step(State.Paired(session), listOf(Effect.Put(event.qr.discoveryToken().toHex(), payload)))
+        return Step(State.Paired(session), listOf(Effect.Put(event.qr.discoveryToken().toHex(), payload, keep = true)))
     }
 
     private fun processInit(
@@ -202,7 +209,11 @@ internal object ProtocolCore {
                 next.pn > session.pn ||
                 !next.rootKey.constantTimeEquals(session.rootKey)
         check(advanced) { "Nonce safety violation: sequence number did not advance" }
-        return Step(State.Paired(next), listOf(Effect.Put(destination.toHex(), message)))
+        // The epoch's transition frame (§5.4.1): seq 1, posted to the previous token. Not the
+        // responder's bootstrap epoch, whose seq 1 goes to the token the peer already polls
+        // (prevSendToken == sendToken) and which nothing would ever release (see CancelPut).
+        val keep = next.sendSeq == 1L && next.prevSendToken != next.sendToken
+        return Step(State.Paired(next), listOf(Effect.Put(destination.toHex(), message, keep)))
     }
 
     private fun receive(

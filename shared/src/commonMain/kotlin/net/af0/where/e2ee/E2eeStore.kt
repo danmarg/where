@@ -303,22 +303,63 @@ internal class E2eeStore(
         keepOutbox: Boolean,
     ) {
         database.friendsQueries.deleteFriend(friendId)
-        if (!keepOutbox) database.outboxQueries.deleteOutboxByFriendId(friendId)
+        // Kept frames go with the outbox (§5.4.6): a removed friend's farewell may sit on a token
+        // the peer learns only from a kept transition frame, so they stay while the outbox does.
+        if (!keepOutbox) {
+            database.outboxQueries.deleteOutboxByFriendId(friendId)
+            database.keptFramesQueries.deleteByFriendId(friendId)
+        }
     }
 
+    /**
+     * The server acknowledged [msgId]: drops its outbox row and, if it is a kept frame (§5.4.6),
+     * marks the copy delivered under the [generation] the acknowledgement reported, in one
+     * transaction, so a crash can't leave the copy undelivered with its outbox row gone.
+     */
     suspend fun deleteOutboxByMsgId(
         friendId: String,
         msgId: String,
+        generation: String? = null,
     ) = withStoreLock {
-        deleteOutboxByMsgIdInternal(friendId, msgId)
+        database.transaction {
+            database.outboxQueries.deleteOutboxByMsgIdAndFriendId(msgId, friendId)
+            database.keptFramesQueries.markDelivered(generation, msgId, friendId)
+        }
     }
 
-    internal fun deleteOutboxByMsgIdInternal(
+    /** Delivered kept frames (§5.4.6), oldest first, including those of removed friends. */
+    suspend fun getDeliveredKeptFrames(): List<KeptFrame> =
+        withStoreLock {
+            database.keptFramesQueries.getDelivered().executeAsList().map {
+                KeptFrame(
+                    friendId = it.friendId,
+                    message =
+                        EncryptedOutboxMessage(
+                            msgId = it.msgId,
+                            token = it.token,
+                            payload = json.decodeFromString(MailboxPayload.serializer(), it.payloadBlob.decodeToString()),
+                            createdAt = it.createdAt,
+                        ),
+                    generation = it.generation,
+                )
+            }
+        }
+
+    /** Records the [generation] a re-PUT of a kept frame reported. A no-op if the frame was released meanwhile. */
+    suspend fun setKeptFrameGeneration(
         friendId: String,
         msgId: String,
-    ) {
-        database.outboxQueries.deleteOutboxByMsgIdAndFriendId(msgId, friendId)
-    }
+        generation: String?,
+    ) = withStoreLock { database.keptFramesQueries.setGeneration(generation, msgId, friendId) }
+
+    /** Drops kept frames past their lifetime (§5.4.6 item 2), as of [nowMillis]. */
+    suspend fun pruneKeptFrames(nowMillis: Long) =
+        withStoreLock {
+            database.keptFramesQueries.deleteExpired(
+                initCutoff = nowMillis - KEPT_INIT_LIFETIME_MILLIS,
+                retentionCutoff = nowMillis - MAILBOX_RETENTION_SECONDS * 1000,
+            )
+        }
 
     suspend fun deleteOutboxByFriendId(friendId: String) =
         withStoreLock {
@@ -411,19 +452,28 @@ internal class E2eeStore(
             now: Long,
         )
 
+        /**
+         * Queues an outbox row. With [keep], also a kept copy (§5.4.6) that outlives the row once
+         * the server acknowledges it; [isInit] marks a KeyExchangeInit's copy.
+         */
         fun insertOutbox(
             msgId: String,
             friendId: String,
             token: String,
             payloadBlob: ByteArray,
             createdAt: Long,
+            keep: Boolean = false,
+            isInit: Boolean = false,
         )
 
-        /** Deletes [friendId]'s outbox rows for [token], in the same transaction as the rest. */
+        /** Deletes [friendId]'s outbox rows and kept frames for [token], in the same transaction as the rest. */
         fun deleteOutbox(
             friendId: String,
             token: String,
         )
+
+        /** Releases [friendId]'s kept KeyExchangeInit (§5.4.6): the inviter has been heard from. */
+        fun releaseKeptInit(friendId: String)
     }
 
     private data class ConsumedInvite(
@@ -438,6 +488,8 @@ internal class E2eeStore(
         val token: String,
         val payloadBlob: ByteArray,
         val createdAt: Long,
+        val keep: Boolean,
+        val isInit: Boolean,
     )
 
     private inner class MetadataScopeImpl : MetadataScope {
@@ -468,8 +520,16 @@ internal class E2eeStore(
             token: String,
             payloadBlob: ByteArray,
             createdAt: Long,
+            keep: Boolean,
+            isInit: Boolean,
         ) {
-            queuedOutboxInserts.add(OutboxInsert(msgId, friendId, token, payloadBlob, createdAt))
+            queuedOutboxInserts.add(OutboxInsert(msgId, friendId, token, payloadBlob, createdAt, keep, isInit))
+        }
+
+        private val queuedInitReleases = mutableListOf<String>()
+
+        override fun releaseKeptInit(friendId: String) {
+            queuedInitReleases.add(friendId)
         }
 
         private val queuedOutboxDeletes = mutableListOf<Pair<String, String>>()
@@ -513,7 +573,11 @@ internal class E2eeStore(
                 database.consumedInvitesQueries.pruneConsumed(c.now)
                 database.consumedInvitesQueries.insertConsumed(c.fingerprint.toByteArray(), c.keepUntil)
             }
-            queuedOutboxDeletes.forEach { (friendId, token) -> database.outboxQueries.deleteOutboxByFriendIdAndToken(friendId, token) }
+            queuedOutboxDeletes.forEach { (friendId, token) ->
+                database.outboxQueries.deleteOutboxByFriendIdAndToken(friendId, token)
+                database.keptFramesQueries.deleteByFriendIdAndToken(friendId, token)
+            }
+            queuedInitReleases.forEach { database.keptFramesQueries.deleteInitsForFriend(it) }
             queuedOutboxInserts.forEach { outbox ->
                 database.outboxQueries.insertOutbox(
                     msgId = outbox.msgId,
@@ -522,6 +586,16 @@ internal class E2eeStore(
                     payloadBlob = outbox.payloadBlob,
                     createdAt = outbox.createdAt,
                 )
+                if (outbox.keep) {
+                    database.keptFramesQueries.insertKept(
+                        msgId = outbox.msgId,
+                        friendId = outbox.friendId,
+                        token = outbox.token,
+                        payloadBlob = outbox.payloadBlob,
+                        createdAt = outbox.createdAt,
+                        isInit = if (outbox.isInit) 1L else 0L,
+                    )
+                }
             }
             if (pendingInvitesChanged) {
                 val value = newPendingInvites

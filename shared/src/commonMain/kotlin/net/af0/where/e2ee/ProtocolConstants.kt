@@ -91,6 +91,13 @@ const val INVITE_LIFETIME_SECONDS = 48 * 3600L
  */
 internal const val INVITE_EXPIRY_GRACE_SECONDS = 300L
 
+/**
+ * How long a scanner keeps its KeyExchangeInit after the scan (§5.4.6 item 2): past this the inviter
+ * can no longer hold the invite (it drops it by `expires_at` + 600 s, and `expires_at` is at most
+ * [INVITE_LIFETIME_SECONDS] after the invite was made, so before the scan).
+ */
+internal const val KEPT_INIT_LIFETIME_MILLIS = (INVITE_LIFETIME_SECONDS + 2 * INVITE_EXPIRY_GRACE_SECONDS) * 1000
+
 /** A rename keeps the shown invite only if it has at least this long left; otherwise a fresh one is minted. */
 internal const val INVITE_RENAME_MIN_REMAINING_SECONDS = 3600L
 const val SUPPORTED_MAX_VERSION = 1

@@ -439,6 +439,7 @@ class E2eeManager(
             token = outboxMsg.token,
             payloadBlob = E2eeStore.json.encodeToString(MailboxPayload.serializer(), outboxMsg.payload).encodeToByteArray(),
             createdAt = outboxMsg.createdAt,
+            keep = put.keep,
         )
 
         return updatedEntry to message
@@ -483,6 +484,8 @@ class E2eeManager(
                 token = put.mailbox,
                 payloadBlob = E2eeStore.json.encodeToString(MailboxPayload.serializer(), payload).encodeToByteArray(),
                 createdAt = currentTimeMillis(),
+                keep = put.keep,
+                isInit = true,
             )
             if (metadata.pendingInvites.any { it.qrPayload.ekPub == qr.ekPub }) {
                 throw SelfPairingException()
@@ -502,12 +505,28 @@ class E2eeManager(
         }
     }
 
+    /**
+     * The server acknowledged [msgId] (reporting store [generation], §10.2): it leaves the outbox,
+     * and a kept frame's copy (§5.4.6) is marked delivered in the same transaction.
+     */
     suspend fun removeFromOutbox(
         friendId: String,
         msgId: String,
+        generation: String? = null,
     ) {
-        persistence.deleteOutboxByMsgId(friendId, msgId)
+        persistence.deleteOutboxByMsgId(friendId, msgId, generation)
     }
+
+    /** Delivered kept frames (§5.4.6), including removed friends'. */
+    suspend fun getDeliveredKeptFrames(): List<KeptFrame> = persistence.getDeliveredKeptFrames()
+
+    suspend fun setKeptFrameGeneration(
+        friendId: String,
+        msgId: String,
+        generation: String?,
+    ) = persistence.setKeptFrameGeneration(friendId, msgId, generation)
+
+    suspend fun pruneKeptFrames() = persistence.pruneKeptFrames(currentTimeMillis())
 
     suspend fun getOutbox(friendId: String): List<EncryptedOutboxMessage> = persistence.getOutbox(friendId)
 
@@ -579,6 +598,8 @@ class E2eeManager(
             for (effect in step.effects) {
                 if (effect is ProtocolCore.Effect.CancelPut) metadata.deleteOutbox(friendId, effect.mailbox)
             }
+            // A frame from the inviter proves it has our KeyExchangeInit: no need to keep it (§5.4.6).
+            if (report.anyAuthenticated) metadata.releaseKeptInit(friendId)
 
             // Derive the sharing-state fields (stationarySinceTs, stoppedAtTs) atomically
             // from the most recent event in this batch. Whichever of {last Location, max

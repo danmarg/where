@@ -334,6 +334,7 @@ open class LocationClient(
             if (cleanupDue) {
                 try {
                     store.cleanupExpiredInvites()
+                    store.pruneKeptFrames()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -413,8 +414,46 @@ open class LocationClient(
                 // Ignore
             }
 
+            try {
+                refreshKeptFrames()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                store.addDiagnosticEvent("refreshKeptFrames failed: ${e.message}", coalesceKey = "refreshKeptFrames")
+            }
+
             allUpdates
         }
+
+    private val keptFramesMutex = Mutex()
+
+    /**
+     * Re-PUTs every kept frame (§5.4.6) whose last PUT reported a different store generation from
+     * the latest successful response (§10.2 item 4): the store may have lost it since. A frame
+     * the store kept is a dedup no-op; one it lost is queued again, so the peer can still follow
+     * the token rotation (or the pairing) it carries. Order doesn't matter: there's at most one
+     * kept frame per peer, and nothing is posted to its token after it.
+     *
+     * A failed re-PUT stops the round; the frame keeps its old generation, so the next poll
+     * retries it. Rounds don't overlap.
+     */
+    internal suspend fun refreshKeptFrames() {
+        val current = service.lastGeneration ?: return
+        if (!keptFramesMutex.tryLock()) return
+        try {
+            val now = currentTimeMillis()
+            for (kept in store.getDeliveredKeptFrames()) {
+                if (kept.generation == current.value) continue
+                // Past its lifetime (pruned hourly): re-PUTting it would outlive the server's retention.
+                val lifetime = if (kept.message.payload is KeyExchangeInitPayload) KEPT_INIT_LIFETIME_MILLIS else MAILBOX_RETENTION_SECONDS * 1000
+                if (now - kept.message.createdAt > lifetime) continue
+                val generation = service.post(kept.message.token, kept.message.payload)
+                store.setKeptFrameGeneration(kept.friendId, kept.message.msgId, generation)
+            }
+        } finally {
+            keptFramesMutex.unlock()
+        }
+    }
 
     // Under the friend's mutex. Queues a stop that was owed but never queued (the store failed, or
     // it was cancelled first). The caller has checked we still aren't sharing with them; if we are
@@ -498,10 +537,10 @@ open class LocationClient(
         initPayload: KeyExchangeInitPayload,
     ) {
         val discoveryHex = qr.discoveryToken().toHex()
-        service.post(discoveryHex, initPayload)
+        val generation = service.post(discoveryHex, initPayload)
 
-        // WAL: Cleanup the outbox for the newly created friendship
-        store.removeFromOutbox(friendId, initPayload.msgId)
+        // WAL: Cleanup the outbox for the newly created friendship (its kept copy stays, §5.4.6)
+        store.removeFromOutbox(friendId, initPayload.msgId, generation)
     }
 
     internal suspend fun pollFriend(
@@ -928,8 +967,8 @@ open class LocationClient(
         outbox: List<EncryptedOutboxMessage>,
     ) {
         for (outboxMsg in outbox) {
-            service.post(outboxMsg.token, outboxMsg.payload)
-            store.removeFromOutbox(friendId, outboxMsg.msgId)
+            val generation = service.post(outboxMsg.token, outboxMsg.payload)
+            store.removeFromOutbox(friendId, outboxMsg.msgId, generation)
         }
     }
 

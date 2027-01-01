@@ -9,20 +9,44 @@ class MailboxService(
     private val client: MailboxClient = KtorMailboxClient,
 ) {
     /**
-     * Posts a message to a specific mailbox token.
+     * The store generation (§10.2 item 4) the latest successful post or poll reported, or null
+     * before any has succeeded. [StoreGeneration.value] is null when that response had no header.
+     */
+    @kotlin.concurrent.Volatile
+    var lastGeneration: StoreGeneration? = null
+        private set
+
+    /**
+     * Posts a message to a specific mailbox token, returning the store generation the server
+     * reported with its acknowledgement (null if none).
      */
     suspend fun post(
         token: String,
         payload: MailboxPayload,
-    ) {
-        request { client.post(baseUrl, token, payload) }
+    ): String? {
+        val generation =
+            request {
+                if (client is ReportsStoreGeneration) {
+                    client.postReportingGeneration(baseUrl, token, payload)
+                } else {
+                    client.post(baseUrl, token, payload)
+                    null
+                }
+            }
+        lastGeneration = StoreGeneration(generation)
+        return generation
     }
 
     /**
      * Polls a specific mailbox token for messages.
      */
     suspend fun poll(token: String): List<MailboxPayload> {
-        return request { client.poll(baseUrl, token) }
+        val (messages, generation) =
+            request {
+                if (client is ReportsStoreGeneration) client.pollReportingGeneration(baseUrl, token) else client.poll(baseUrl, token) to null
+            }
+        lastGeneration = StoreGeneration(generation)
+        return messages
     }
 
     /**
@@ -45,6 +69,9 @@ class MailboxService(
             throw MailboxTimeoutException(e)
         }
 }
+
+/** A store generation as a response reported it: [value] is null if the response had no header. */
+data class StoreGeneration(val value: String?)
 
 /** A mailbox request that timed out (see [MailboxService]). */
 class MailboxTimeoutException(cause: Throwable) : Exception("Mailbox request timed out", cause)
