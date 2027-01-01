@@ -192,6 +192,11 @@ that changes whenever the store might have lost acknowledged writes.
   re-queues frames whose dedup record has lapsed (spec §10.2 item 4). Not stored in the database
   either: a restore would bring the old value back, which is exactly the case it has to catch.
   The cutover (step 3) and any rollback (step 4) each set a new value.
+- **For SQLite, don't rely on the operator.** Forgetting to change the secret during a volume loss
+  would silently break friendships, the failure this exists to prevent. Derive the generation from
+  a marker file on the volume, outside the Litestream-replicated database: missing at boot (a new
+  volume, a restore) means generate a new value and write it; present (a restart, an auto-start)
+  means reuse it. Keep `MAILBOX_STORE_GENERATION` as an override for a rollback to DynamoDB.
 - **Old clients:** ignore the header.
 - **What it is:** an HTTP API addition, not a protocol message change.
 
