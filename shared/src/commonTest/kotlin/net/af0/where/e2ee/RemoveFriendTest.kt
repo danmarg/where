@@ -149,7 +149,7 @@ class RemoveFriendTest {
         }
 
     @Test
-    fun `removing a paused friend restates the stop they already have, unchanged`() =
+    fun `removing a paused friend restates the stop they already have unchanged`() =
         runTest {
             val p = pairedClients()
             p.aliceClient.sendLocation(37.0, -122.0)
