@@ -1,4 +1,4 @@
-• 'Last seen' now shows when a friend's location last arrived.
-• Pairing fixes: new friends reliably get your first location, and a used invite can't be accepted again.
-• The compass runs only while the app is on screen, to save battery.
-• Reliability and security fixes.
+• The privacy policy is linked from the friends list.
+• Open source licenses are now in the Settings app.
+• Connections with friends recover by themselves if the server loses recent messages.
+• A friend who stopped sharing reliably shows as stopped.
