@@ -234,7 +234,9 @@ posts.
     `ProtocolCore`).
 - **`KeyExchangeInit`.** The scanner keeps its init while the friend is `!isConfirmed`, which
   already ends at `INVITE_LIFETIME_SECONDS` (48 h). That also matches the init's short server TTL.
-- **The latest unconfirmed `StoppedSharing`** (an open decision, see below). Only a transition
+- **The latest unconfirmed `StoppedSharing`** (decided instead: Keepalives restate the stop in
+  force, §5.7.2, and only a removal farewell is kept; the rest of this item is the reasoning that
+  led there). Only a transition
   frame's loss breaks routing, but a lost stop that isn't a transition frame leaves the receiver
   showing the friend's last pin as current indefinitely. Keepalives keep the friendship from going
   stale, and the owed-stop retry is cleared once the stop is queued (`LocationClient.kt` around
@@ -466,13 +468,11 @@ Redis → DynamoDB move did.
 
 ## Decisions for the owner
 
-- **The store-generation header:** a small HTTP API addition (not a wire-format change), which the
-  transition keep relies on. It replaces re-PUTting on every poll.
+- **Decided:** the store-generation header (built in #516; the DynamoDB generation comes from the
+  table IDs). A lost stop is restated by Keepalives rather than kept and re-PUT; a removal
+  farewell is kept.
 - **The auto-restore policy:** "creating a volume is the restore decision" plus a loud log line, or
   a flag that must be set before the entrypoint restores.
-- **Keeping the latest `StoppedSharing`** alongside the transition frame, or accepting that a lost
-  stop can leave a stale pin showing as current. Keeping it needs the release-on-later-Location
-  and re-PUT-before-send rules above, or a re-PUT stop could undo a resume.
 
 ## Open questions
 
