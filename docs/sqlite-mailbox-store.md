@@ -178,9 +178,15 @@ local development.
   are ordinary skipped-key gaps. A re-post after the receiver already read it is a replay the
   receiver drops (§8.3.1). Do the same for a `KeyExchangeInit` until the inviter's first frame
   arrives. This also covers a DynamoDB failure, a restored backup and operator error, so it's
-  worth doing whatever the store. It's a client change that needs a spec update, the schedule
-  tests (`ScheduleInterleavingPropertyTest`, `ExhaustiveScheduleTest`) extended with a "server
-  loses acknowledged posts" fault, and enough rollout (as with #506) before the server switches.
+  worth doing whatever the store. It's a client change and a spec behaviour change (no wire format
+  change), with the schedule tests (`ScheduleInterleavingPropertyTest`, `ExhaustiveScheduleTest`)
+  extended with a "server loses acknowledged posts" fault.
+- **It rolls out per sender, with no coordination.** Receivers need no change: a re-post is either
+  a dedup hit that never reaches them, or it restores a frame they never read. A receiver that did
+  read it has retired that token and never polls it again, so the copy just expires. An upgraded
+  Bob protects the Bob → Alice direction whatever Alice runs. The server doesn't have to wait for
+  it either: a volume loss is rare and costs only the last ~10 s of posts, so switching to SQLite
+  first is an accepted risk for the directions whose sender hasn't upgraded yet.
 - **Until then:** after a host failure, wait for the volume to come back rather than restoring from
   the replica, unless the volume is actually lost. With the prerequisite in place, restoring is
   harmless and the spec's "MUST durably persist" (§10.2) can say "to local disk, replicated
@@ -239,20 +245,28 @@ stores for weeks, as the Redis → DynamoDB move did.
    `litestream restore -if-db-not-exists -if-replica-exists` before it), deploy with the store
    still `dynamo`. Run a restore drill: delete a scratch volume's database and check it comes back
    from the replica.
-3. **Cutover**, only after the transition-frame re-post ([Durability](#durability)) is in
-   most installs, (a `server-v*` release): on startup with `MAILBOX_STORE=sqlite` and an empty
+3. **Cutover** (a `server-v*` release; it needn't wait for the transition-frame re-post, see
+   [Durability](#durability)): on startup with `MAILBOX_STORE=sqlite` and an empty
    database, scan both DynamoDB tables into SQLite (decoding compact items with
    `CompactPayload.decode`) before binding the port, then serve from SQLite. The machine is down for
    the scan, about a minute, and posts during it are retried by clients. Check the row counts
    against `describe-table` and watch the post-rate log and 5xx for an hour.
 4. **Keep DynamoDB untouched for two weeks.** Rolling back means redeploying the previous tag, but
    posts made after cutover exist only in SQLite, so a rollback drops them: a gap for Locations, a
-   possible re-pair for sessions whose transition frame was lost. So rollback is for emergencies
-   only (consistent with not supporting downgrades). A reverse export isn't worth building.
+   possible re-pair for sessions whose transition frame was lost. Unlike a volume loss, that's every
+   post since cutover, not 10 s, so it's the bigger risk of the two. Senders with the re-post heal
+   from it too; the rest would need re-pairs. So rollback is for emergencies only (consistent with
+   not supporting downgrades). A reverse export isn't worth building.
 5. **Clean up:** delete the tables and the `where-api-dynamodb` IAM user, remove the DynamoDB code
    and its secrets, and lower the AWS Budget to match what's left.
 
 ## Open questions
+
+- **Protocol v2 (#501).** Its ML-KEM offer is another message whose loss breaks pairing. Alice
+  should re-post it while the invite is open, like the transition frame. Its anti-hiding argument
+  ("the offer is always the oldest message") doesn't hold for an offer restored after junk arrived,
+  so #501 should say what happens then (Bob's `kem_commit` check still rejects junk; the question
+  is only whether junk can push the offer past the 50-message GET window).
 
 - **`sync-interval`:** with the prerequisite in place, the window only costs skipped-key gaps, so
   10 s is fine. On R2, 1 s (~2.6M writes/month) would cost about $7/month beyond the free tier.
