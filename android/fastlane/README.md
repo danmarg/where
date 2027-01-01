@@ -39,6 +39,14 @@ Build a release AAB (requires signing env vars)
 
 Build the release AAB and upload to Google Play (internal track)
 
+### android upload_screenshots
+
+```sh
+[bundle exec] fastlane android upload_screenshots
+```
+
+Replace the Play listing's screenshots with play_metadata/en-US/images/ (from the Store screenshots workflow; see RELEASING.md)
+
 ### android release_github_binaries
 
 ```sh
