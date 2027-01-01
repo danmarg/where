@@ -5,6 +5,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -42,6 +44,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import dev.icerock.moko.resources.compose.stringResource
@@ -50,7 +53,7 @@ import net.af0.where.e2ee.InvitePublicKey
 import net.af0.where.e2ee.toHex
 import net.af0.where.shared.MR
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun FriendsSheet(
     friends: List<FriendEntry>,
@@ -76,6 +79,7 @@ fun FriendsSheet(
     var debugExpandedFriendId by remember { mutableStateOf<String?>(null) }
     var showDiagnosticLog by remember { mutableStateOf(false) }
     var showAcknowledgements by remember { mutableStateOf(false) }
+    val uriHandler = LocalUriHandler.current
 
     // Live countdown for any active per-friend timer. Recomposing rows that read
     // [nowSecTicker] re-evaluate their "Sharing for Xh Ym" labels each minute.
@@ -321,15 +325,15 @@ fun FriendsSheet(
                 }
             }
 
-            TextButton(
-                onClick = { showAcknowledgements = true },
+            FlowRow(
                 modifier = Modifier.align(Alignment.CenterHorizontally),
+                horizontalArrangement = Arrangement.Center,
             ) {
-                Text(
-                    stringResource(MR.strings.open_source_licenses),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                FooterLink(stringResource(MR.strings.privacy_policy)) {
+                    // Throws if no app can open a web link; there's nothing else to do then.
+                    runCatching { uriHandler.openUri(PRIVACY_POLICY_URL) }
+                }
+                FooterLink(stringResource(MR.strings.open_source_licenses)) { showAcknowledgements = true }
             }
         }
     }
@@ -470,6 +474,20 @@ private fun FriendOverflowMenu(
                 expanded = false
                 onRemove()
             },
+        )
+    }
+}
+
+@Composable
+private fun FooterLink(
+    text: String,
+    onClick: () -> Unit,
+) {
+    TextButton(onClick = onClick) {
+        Text(
+            text,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }

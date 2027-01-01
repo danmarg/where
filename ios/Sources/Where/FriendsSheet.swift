@@ -35,6 +35,17 @@ struct FriendsSheet: View {
             .textSelection(.enabled)
     }
 
+    private var privacyPolicyLink: some View {
+        Button(MR.strings().privacy_policy.localized()) {
+            if let url = URL(string: LinksKt.PRIVACY_POLICY_URL) {
+                openURL(url)
+            }
+        }
+        .font(.caption2)
+        .buttonStyle(.borderless)
+        .frame(minHeight: 44)
+    }
+
     /// The licenses live in Where's page in Settings.app (Settings.bundle); this opens it.
     /// Settings.bundle pages don't exist for iOS apps running on a Mac ("Designed for iPad"), so
     /// this only works because the app isn't offered on Mac. If that changes, show the licenses
@@ -180,10 +191,19 @@ struct FriendsSheet: View {
                         HStack(alignment: .firstTextBaseline) {
                             buildDescriptionText
                             Spacer(minLength: 8)
+                            privacyPolicyLink
                             licensesLink
                         }
                         VStack(alignment: .leading, spacing: 4) {
                             buildDescriptionText
+                            HStack(alignment: .firstTextBaseline, spacing: 16) {
+                                privacyPolicyLink
+                                licensesLink
+                            }
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            buildDescriptionText
+                            privacyPolicyLink
                             licensesLink
                         }
                     }
