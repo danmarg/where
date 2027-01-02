@@ -58,6 +58,12 @@ class FriendsSheetPrivacyPolicyTest {
     }
 
     @Test
+    fun showsTheInstalledVersion() {
+        tapPrivacyPolicy {}
+        composeTestRule.onNodeWithText("${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})").assertIsDisplayed()
+    }
+
+    @Test
     fun noBrowserDoesNotCrash() {
         var attempts = 0
         tapPrivacyPolicy {
