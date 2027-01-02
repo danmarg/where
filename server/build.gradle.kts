@@ -41,4 +41,8 @@ dependencies {
 tasks.withType<Test>().configureEach {
     // PrivacyPolicyFactsTest reads it, so a change to it must rerun the tests.
     inputs.file("fly.toml")
+    // Seeds for the randomized store tests, e.g. -Drollout.seeds=200 (MailboxStoreRolloutTest, MirroredMailboxStoreTest).
+    for (name in listOf("store.seed", "store.seeds", "rollout.seed", "rollout.first", "rollout.seeds")) {
+        System.getProperty(name)?.let { systemProperty(name, it) }
+    }
 }

@@ -8,12 +8,15 @@ import software.amazon.awssdk.services.dynamodb.model.DynamoDbException
 import software.amazon.awssdk.services.dynamodb.model.ScanRequest
 
 /**
- * The one-time copy of the DynamoDB mailbox tables into a new SQLite store, run at the cutover
- * (docs/sqlite-mailbox-store.md, Migration) before the store serves anything. It only reads
- * DynamoDB, and nothing may be writing there: the old server has stopped.
+ * Copies the DynamoDB mailbox tables into a SQLite store before that store serves anything
+ * (docs/sqlite-mailbox-store.md, Migration). It only reads DynamoDB, and nothing may be writing
+ * there meanwhile: the old server has stopped and the new one doesn't serve yet.
  *
- * The store is marked initialized only once everything is in. If the process dies first, the next
- * start empties it and begins again.
+ * A new store is marked initialized only once everything is in; if the process dies first, the next
+ * start empties it and begins again. In one already initialized (a shadow about to take over, or a
+ * restored backup) it only adds what's missing, so messages are never lost by running it again.
+ * What the store has and DynamoDB doesn't stays: at worst a message its reader has already seen,
+ * which the client drops as a replay.
  */
 internal class DynamoImport(
     private val client: DynamoDbClient,
@@ -25,25 +28,32 @@ internal class DynamoImport(
 ) {
     private val log = LoggerFactory.getLogger("Server")
 
-    data class Counts(val scanned: Long, val inserted: Long, val expired: Long, val malformed: Long)
+    /** [live] rows were read and understood, of which [added] weren't in the store yet. */
+    data class Counts(val scanned: Long, val live: Long, val added: Long, val expired: Long, val malformed: Long)
 
     data class Result(val messages: Counts, val receivedIds: Counts)
 
     fun run(): Result {
         val start = System.nanoTime()
-        log.info("Importing mailboxes from DynamoDB")
-        store.clearForImport()
+        val isNew = !store.initialized
+        log.info(if (isNew) "Importing mailboxes from DynamoDB" else "Checking the SQLite store against DynamoDB")
+        if (isNew) store.clearForImport()
         val messages = copy(messagesTable, ::message, store::importMessages)
-        log.info("Imported messages: $messages")
+        log.info("Messages: $messages")
         val receivedIds = copy(receivedIdsTable, ::receivedId, store::importReceivedIds)
-        log.info("Imported dedup records: $receivedIds")
-        check(store.messageCount() == messages.inserted && store.receivedIdCount() == receivedIds.inserted) {
-            "The imported row counts don't match what was read from DynamoDB"
+        log.info("Dedup records: $receivedIds")
+        check(store.messageCount() >= messages.live && store.receivedIdCount() >= receivedIds.live) {
+            "The store has fewer rows than were read from DynamoDB"
+        }
+        if (isNew) {
+            check(messages.added == messages.live && receivedIds.added == receivedIds.live) { "Not every row was added to the new store" }
+        } else if (messages.added > 0) {
+            log.warn("The SQLite store was missing ${messages.added} messages; added them")
         }
         if (messages.malformed + receivedIds.malformed > 0) {
             log.error("Import left out ${messages.malformed} messages and ${receivedIds.malformed} dedup records it could not read")
         }
-        store.markInitialized("dynamodb")
+        if (isNew) store.markInitialized("dynamodb")
         log.info("Import finished in ${(System.nanoTime() - start) / 1_000_000_000}s")
         return Result(messages, receivedIds)
     }
@@ -51,9 +61,9 @@ internal class DynamoImport(
     private fun <T : Any> copy(
         table: String,
         convert: (Map<String, AttributeValue>) -> T?,
-        insert: (List<T>) -> Unit,
+        insert: (List<T>) -> Int,
     ): Counts {
-        var counts = Counts(0, 0, 0, 0)
+        var counts = Counts(0, 0, 0, 0, 0)
         var lastKey: Map<String, AttributeValue>? = null
         do {
             val response =
@@ -67,11 +77,12 @@ internal class DynamoImport(
             // DynamoDB's TTL sweep can lag by days, so the tables hold expired rows.
             val (expired, live) = response.items().partition { item -> item.number("expiresAt")?.let { it <= nowSec } ?: false }
             val rows = live.mapNotNull(convert)
-            insert(rows)
+            val added = insert(rows)
             counts =
                 Counts(
                     scanned = counts.scanned + response.items().size,
-                    inserted = counts.inserted + rows.size,
+                    live = counts.live + rows.size,
+                    added = counts.added + added,
                     expired = counts.expired + expired.size,
                     malformed = counts.malformed + live.size - rows.size,
                 )

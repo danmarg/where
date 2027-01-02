@@ -210,8 +210,8 @@ that changes whenever the store might have lost acknowledged writes.
     a rotation silently breaks friendships. What this doesn't catch is a backup restored by hand
     over the database with the file left in place, so the runbook restores only by deleting both
     files and restarting.
-- **Cutover and rollback** need nothing extra: the value changes from DynamoDB's to SQLite's and
-  back, and clients compare with the last value they saw.
+- **While both stores are written** (see [Migration](#migration)) the value is DynamoDB's, whichever
+  serves, since nothing is lost by switching. It changes to SQLite's when DynamoDB is dropped.
 - **Old clients:** ignore the header.
 - **What it is:** an HTTP API addition, not a protocol message change.
 
@@ -422,73 +422,90 @@ of N machines, each with its own database and backup.
 
 ## Migration
 
-The live data is small (late December: 174k unread messages, ~136 MB; 1.05M dedup records,
-~127 MB). So copy it once at cutover, rather than reading both stores for weeks as the
-Redis → DynamoDB move did.
+**No session may be lost.** A session breaks when the server acknowledges a post and then loses it. So
+the two stores are written together for a while (`MirroredMailboxStore`), and until DynamoDB is
+dropped, every acknowledged post is in DynamoDB:
 
-1. **Build and test** `SqliteMailboxState` behind `MAILBOX_STORE=sqlite|dynamo` (default
-   `dynamo`). **Done;** see [As built](#as-built).
-   - Run the `DynamoMailboxStateTest` behaviour cases against it: dedup (including the expiry
-     change), expired-row replacement, queued retry with an expired dedup record, the depth cap,
-     drain order, malformed payloads and acks.
-   - Add a crash test that kills the process mid-transaction and reopens the database.
-   - Build the image and open a database on it, to check the Alpine native library.
-   - Add the store generation for SQLite (see [Store generation](#store-generation)): the
-     DynamoDB one and the header are already built; old clients ignore it.
-2. **Infrastructure, idle.**
+| Stage | `MAILBOX_STORE` | `MAILBOX_MIRROR` | Serves | Going back |
+|---|---|---|---|---|
+| 1. Shadow, ~3 days | `dynamo` | `sqlite` | DynamoDB; a SQLite failure is only logged | loses nothing |
+| 2. Switched, ~8 days | `sqlite` | `dynamo` | SQLite; a post is acknowledged once both have it | loses nothing |
+| 3. SQLite only | `sqlite` | – | SQLite | not possible |
+
+**The evidence is mostly from simulation, not from time in production** (see [Tests](#tests)). The
+production stages are short, for what can't be simulated: the real volume, Litestream, S3 and real
+traffic. Stage 2 lasts 8 days because dedup records expire after 7. Each week costs about $4.
+
+**While both are written,** each poll is compared in the background, and differences that persist
+are counted, with an hourly summary in the log (`Mailbox stores since start: ...`, never a token).
+`missing` is the dangerous one: a message that DynamoDB has and SQLite doesn't. `extra` and
+`reordered` are harmless. `failedWrites` counts failed shadow writes.
+
+**SQLite is checked against DynamoDB before it serves.** The database records what it was last used
+as. Unless it has been serving without interruption, all of DynamoDB is scanned at startup and
+whatever SQLite lacks is added, while mailbox requests get a 503. That covers a new database, a
+shadow taking over, a restored backup and a server that ran without it for a while. Scanning
+~263 MB is about 66k strongly consistent read units, so ~5 minutes at today's 225-unit cap; raise
+the cap for stages 1 and 2's first deploys, which should bring it to about a minute.
+
+1. **Build and test. Done;** see [As built](#as-built).
+2. **Infrastructure.**
    - Create the volume (3 GB, `fra`), and an S3 bucket in eu-central-1 with an IAM user limited to it.
    - Add Litestream to the image as the entrypoint wrapper.
-   - Deploy with the store still `dynamo`.
-   - Run a restore drill under a **separate bucket path**, so a drill replica can never be restored
-     in place of production.
-   - Measure S3 requests for a few days. That needs a database that changes, as production's will:
-     with the store on `dynamo`, run the drill's server under synthetic load.
-   - Check that the previous release's `fly.toml` (no `[mounts]`) still deploys onto the machine,
-     so rollback works.
-3. **Cutover** (a `server-v*` release). It needn't wait for the transition keep (see
-   [Durability](#durability)), though having it in the apps first makes a rollback heal.
-   1. **Prepare:** raise the DynamoDB read cap for the window. Scanning ~263 MB is about 66k
-      strongly consistent read units (the old server's last writes may be a second old), roughly 5
-      minutes at today's 225-unit cap. The import waits out throttling.
-   2. **Copy:** on startup with `MAILBOX_STORE=sqlite` and no `initialized` marker, the
-      server scans both DynamoDB tables into SQLite (decoding compact items with
-      `CompactPayload.decode`). It writes the marker in the final
-      transaction. A scan that dies halfway leaves no marker, and the next boot clears the tables
-      and starts over.
-   3. **Verify:** count scanned, inserted, expired and malformed items in the process and log them.
-      `describe-table`'s `ItemCount` is hours stale, so don't use it to verify.
-   4. **During the copy** the port is bound and `/health` answers, so the deploy passes its check, but
-      mailbox requests get a 503 and clients retry. **A successful deploy therefore doesn't mean
-      that the copy worked:** watch the log for `Import finished`. If the copy fails, the process
-      exits and the next start begins it again.
-   5. **Watch afterwards:** the post-rate log and 5xx, for an hour.
-4. **Keep DynamoDB untouched for two weeks.**
-   - Rolling back means redeploying the **step-2 release** (DynamoDB, with the store-generation
-     header), not anything older, so clients with the keep see the generation change. Posts that
-     were made after cutover and are still unread exist only in SQLite, so a rollback drops them.
-   - The new store generation prompts senders with the keep to re-PUT, so they heal. The rest may
-     need re-pairs.
-   - So rollback is for emergencies only, consistent with not supporting downgrades. A reverse
-     export isn't worth building.
-   - A second cutover needs a new database: delete `mailbox.db*` first, or the server finds the old
-     one marked initialized and serves it as it was.
-5. **Clean up:** delete the tables and the `where-api-dynamodb` IAM user, remove the DynamoDB code
+   - Rehearse on a **separate Fly app and backup path**, so a drill replica can never be restored in
+     place of production, and with **another `AWS_REGION` and credentials that can't reach the
+     production tables**: the table names are fixed, and stage 1 and 2 write to them. Try attaching a volume to an existing machine (never two machines
+     at once), a full-size import, a restore, and all three stages.
+   - Update the privacy policy (backups keep deleted data for ~48 h).
+3. **Stage 1.** Raise the read cap, deploy, and watch the log for `Import finished`. A successful
+   deploy doesn't mean that it worked: the port is bound and `/health` answers meanwhile. If the
+   shadow can't be opened or filled, DynamoDB serves without it and the log says `No SQLite shadow`.
+   - **Go on when:** `missing` and `failedWrites` are 0 or explained, over at least 3 days, a
+     restart and a restore drill.
+4. **Stage 2.** Deploy with the two variables swapped. The log says how many messages SQLite was
+   missing; expect 0 if nothing failed in stage 1.
+   - **If anything looks wrong,** swap them back. Both stores are complete, so nothing is lost. Don't
+     go back to a release from before the mirror unless there is no other way: SQLite can't tell
+     that it missed the writes made then, so delete `mailbox.db*` before using it again. The same goes
+     for a time when the server ran without the volume.
+   - **If DynamoDB is down,** so is the server, as today.
+   - **Go on when:** `missing` is still 0 after 8 days.
+5. **Stage 3.** Remove `MAILBOX_MIRROR`. This is the step that can't be undone: the server refuses
+   DynamoDB from then on, because it's out of date. It's also when a volume loss first costs posts
+   (the last ~10 s), which newer apps repair by themselves and older ones may not, so check that most
+   active installs have the [transition keep](#transition-keep-the-client-change). The store
+   generation changes here, so those apps re-PUT their kept frames once.
+6. **Clean up:** delete the tables and the `where-api-dynamodb` IAM user, remove the DynamoDB code
    and its secrets, and lower the AWS Budget to match what's left.
+
+### Tests
+
+- **`MailboxStoreRolloutTest`:** real clients (pairing, ratchet, outbox, kept frames) share through a
+  server that moves between the stages in random order, opened as in production against DynamoDB
+  Local. Crashes (also between the two writes), lost requests and responses, lost volumes, old
+  backups, rollbacks and days passing are thrown in. Afterwards every friendship must work both ways
+  without a re-pair, and, unless a backup was restored in stage 3, no acknowledged post may be
+  missing. More with `-Drollout.seeds=200`.
+- **`MirroredMailboxStoreTest`:** each failure of either store, and random histories (posts, retries,
+  acks, restarts, expiry) on which SQLite must answer like the in-memory store.
+- **`SqliteMailboxStateTest`:** the store by itself, including a `kill -9` while posting.
+- **Not simulated:** power loss, Fly volumes, and Litestream against S3.
 
 ## As built
 
-Step 1 is in `server/` (`SqliteMailboxState`, `DynamoImport`, `StartingMailboxStore`,
-`MailboxStoreConfig`). Nothing changes until `MAILBOX_STORE=sqlite` is set:
+Step 1 is in `server/` (`SqliteMailboxState`, `MirroredMailboxStore`, `DynamoImport`,
+`StartingMailboxStore`, `MailboxStoreConfig`). Nothing changes until one of these is set:
 
 | Variable | Meaning |
 |---|---|
 | `MAILBOX_STORE` | `dynamo`, `sqlite` or `memory`. Unset: DynamoDB if there are AWS credentials, else in-memory. |
+| `MAILBOX_MIRROR` | The other store to write as well, `sqlite` or `dynamo`. Unset: none. |
 | `MAILBOX_SQLITE_PATH` | The database, default `/data/mailbox.db`. |
 | `MAILBOX_SQLITE_EXTERNAL_CHECKPOINTS` | `true` when Litestream runs: turns SQLite's own checkpoints off. |
 | `MAILBOX_SQLITE_START_EMPTY` | `true` to accept a new, empty store instead of importing. |
 
-On Fly the server refuses to start with the database off a volume, or with a new database and no AWS
-credentials to import with (unless told to start empty), so a lost volume or a missing secret can't
+On Fly the server refuses to serve SQLite with the database off a volume, or when it may lack messages
+and there are no AWS credentials to check it with (a new one can be told to start empty), so a lost volume or a missing secret can't
 silently become an empty store.
 
 Tried in the production runtime image (Alpine, 1 CPU, 512 MB) with Litestream 0.5.22 replicating to a
