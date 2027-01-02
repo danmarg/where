@@ -3,7 +3,7 @@
 **Status:** Implemented
 **Authors:** Daniel Margolis
 **Date:** 2026-05-24
-**Protocol version:** 1. Normative examples: the golden transcript, vectors version 4 ([§11.1](#111-test-vectors-normative-examples)).
+**Protocol version:** 1. Normative examples: the golden transcript, vectors version 5 ([§11.1](#111-test-vectors-normative-examples)).
 **Proposed:** protocol version 2, a hybrid X25519 + ML-KEM-768 bootstrap ([§4.5](#45-hybrid-post-quantum-bootstrap-protocol-version-2--proposed)). Not yet implemented; until it is, the golden transcript describes version 1 only.
 
 ---
@@ -91,6 +91,8 @@ Metadata leakage is a first-class concern for this protocol, not a footnote. The
 - **Compromised server:** Metadata is less important than ciphertext recovery, but timing analysis can still reveal movement patterns. Payload padding (§7.4) is a mandatory baseline; cover traffic is optional.
 - **Passive network attacker:** TLS at the transport layer (§10.3) hides metadata from the network. The server still observes everything above.
 
+**Kept frames.** A server can make clients re-PUT their kept frames (§5.4.6) whenever it likes, by changing its store generation. A re-PUT repeats a message the server has already seen, but it marks that message as the first of an epoch (or a `KeyExchangeInit`). An honest-but-curious server can largely infer this anyway, from a sender's posts moving to a new token.
+
 **Retention.** What a later compromise of the server's store (a breach, a legal demand, a leaked credential) exposes is bounded by what it keeps (§10.2). Unread session frames are kept for `MAILBOX_RETENTION_SECONDS` (90 days), any other payload (a `KeyExchangeInit`, a version 2 `KemKeyOffer` (§4.5), or anything unrecognized) for 7 days, and all are deleted once read; one dedup record per post (routing token, `msgId`, and an expiry that gives the post time) is kept for 7 days, read or not. So the lasting record of all traffic covers a week, and the 90 days only cover traffic nobody has read yet. Request logs carry neither tokens nor client IPs. A server observed live sees all of this regardless of retention.
 
 For threat models that include a metadata-analyzing server, the mitigations in §7.4 are the appropriate countermeasures. This document uses "honest-but-curious server" to mean a server that does not forge or modify ciphertexts, but may perform unlimited metadata analysis.
@@ -111,7 +113,7 @@ Across-epoch replay protection comes from header-key rotation: the recipient ret
 To ensure robustness against network failures, the protocol employs **Server-side Idempotency** and **Client-side Write Ahead Logging (WAL)**:
 - **Unique Message IDs:** Every message (encrypted frame or handshake) includes a unique `msg_id` (derived from the ciphertext or public key).
 - **Idempotent POST:** Clients use `PUT /inbox/{token}/{msgId}` to post messages. The server tracks received IDs and treats duplicate attempts for the same `msgId` as a no-op success.
-- **Outbox WAL:** Clients durably persist outgoing messages in a per-friend **outbox** before any network attempt. Messages are only removed from the outbox after the server returns a success code. This allows for reliable recovery and retry after app crashes or network timeouts.
+- **Outbox WAL:** Clients durably persist outgoing messages in a per-friend **outbox** before any network attempt. Messages are only removed from the outbox after the server returns a success code (a transition message or `KeyExchangeInit` is kept past that, §5.4.6). This allows for reliable recovery and retry after app crashes or network timeouts.
 
 ### 2.3 What This Protocol Does NOT Protect Against
 
@@ -654,12 +656,40 @@ The GET → process → DELETE sequence is the receive-side analogue of the send
 
 If the client crashes between steps 1 and 2, it re-fetches the same messages on next startup (server still holds them) and re-processes them from the same prior session state — idempotent and correct. If it crashes between steps 2 and 3, the session is already saved with the new `recvToken`; the leftover messages on the server are never fetched again and expire after TTL.
 
-**What this does NOT fix:** If the server loses a message before the client ever GETs it (e.g., server-side storage corruption), the token-transition message is gone and the session will permanently desync. This is a server reliability problem, not a client atomicity problem. It is qualitatively different from the crash-recovery case: it produces an obvious total communication failure rather than a silent one-sided desync, because the sender will also fail to post subsequent messages during the outage.
+**What this does NOT fix:** the server losing a message it already acknowledged, before the client GETs it (a store restored from a backup, a rollback to an older store). If that message is a transition message, everything the sender posts afterwards goes to a token the receiver never learns. §5.4.6 covers this.
 
 **Genuine data loss cases** that still require manual re-pairing:
 - Client-side storage corruption (flash failure, encrypted storage key loss)
 - User-initiated app data deletion or device wipe
 - Session JSON schema migration bug
+
+#### 5.4.6 Kept Frames (Surviving Server Data Loss)
+
+A server acknowledges a PUT only once it has stored it durably (§10.2), but a store can still lose acknowledged posts: a restore from a backup that lags the live store, or a rollback to an older store. Most losses are gaps the ratchet already tolerates (skipped keys, §5.3). Two are not:
+
+- **A transition message** (§5.4.1). The receiver learns the sender's new token only by reading it, so without it the receiver never sees another message from the sender, and that direction of the session is dead until a re-pair.
+- **A `KeyExchangeInit`** (§4.4). Without it the inviter never pairs, and the scanner's later frames go to a mailbox nobody polls.
+
+The sender can't notice either loss, because its outbox (the Outbox WAL, §2.2; §5.4.3) forgets a message once the server acknowledges it. So a sender keeps a copy of these two kinds of message past delivery:
+
+1. **What is kept.** The transition message of each sending epoch, except the responder's bootstrap epoch (`prev_send_token == send_token`, §5.4.3), where the first message isn't a transition. A scanner's `KeyExchangeInit`. And the farewell `StoppedSharing` sent when removing a friend (§5.7.2): nothing follows it, so no later message can correct its loss (while still friends, Keepalives restate a stop, §5.7.2). A kept copy is the outbox row itself (token and ciphertext, no keys), written in the same transaction as the outbox row and marked delivered, rather than deleted, when the server acknowledges it. Delivered copies are not part of the outbox for anything else: they don't block new messages, and they aren't posted again by the normal outbox flush. A copy holds no key: its message key was deleted when it was sent (§5.5), so the device that keeps it can't decrypt it. While the session exists, its token is derivable from the session state anyway. A kept `KeyExchangeInit` carries the scanner's bootstrap `EK_B.pub`, which the session no longer stores (§5.5), but it is released by the same batch as the scanner's first ratchet, so it lasts only as long as the bootstrap window, when `EK_B.priv` is still on disk. The one new residue is a removed friend's kept copies (their last transition message and the farewell): with the session gone nothing releases them, so routing tokens and undecryptable ciphertext stay on the device for up to `MAILBOX_RETENTION_SECONDS` after the removal.
+2. **When it is released.**
+   - A kept transition message goes at send-side retirement (§5.4.3), in the same transaction, because retirement is exactly the proof that the peer read it.
+   - A kept `KeyExchangeInit` goes when the scanner first authenticates a frame from the inviter, or once the inviter can no longer be holding the invite: 48 h + 600 s after the scan at the latest, since `expires_at` is at most 48 h after the invite was made (§4.2).
+   - Removing a friend keeps its kept copies, like its outbox (§5.7.2): the farewell may sit on a token the peer learns only from a kept transition message. They go by the other rules here.
+
+   - A kept farewell goes only by retention (below): with the session gone, nothing can show the peer read it.
+
+   So a sender holds at most one kept copy per peer while the session exists. It starts a new epoch only after reading the peer's new DH key, which retires the previous epoch's copy, and the scanner's first epoch starts only after it has read the inviter's first frame, which releases its `KeyExchangeInit`. After a removal there can be two: the last transition message and the farewell (one copy if the farewell is itself the transition message).
+   - A copy older than `MAILBOX_RETENTION_SECONDS` goes too. The server would have expired the original by then, so re-PUTting it would bring back a message past retention (§10.2), and a session that lost it that long ago needs a re-pair anyway.
+3. **When it is posted again.** A sender MAY re-PUT a kept copy at any time, with the same `msgId`. It MUST re-PUT it when a successful (2xx) mailbox response reports a different store generation (§10.2) from the one stored with the copy, and then stores the new one. The stored value is whatever the copy's last successful PUT returned, and "no header" counts as a value: a copy stored under a generation re-PUTs when a response arrives without one (a rollback to a server that predates generations), and a copy stored without one re-PUTs once when the server starts sending it. Non-2xx responses are ignored, since a proxy in front of the server may answer them without the header.
+
+   Order doesn't matter, though a sender re-PUTs copies in the order it kept them. Nothing is posted to a kept copy's token after it. For a transition message, the rest of its epoch goes to the new send token, and the next transition message needs the peer's next DH key, whose arrival retires the copy. A farewell is the last message of the session. While the session exists there is one copy per peer (item 2). After a removal the farewell is on the token the transition message announces, which the receiver polls only once it has read that message, whichever order the two re-PUTs land in. So a re-PUT landing after newer messages can't change what the receiver reads, or in what order. A re-PUT changes nothing on the receiving side:
+   - If the store still holds the message or its dedup record, the PUT is a no-op. This relies on §10.2: a store that keeps a post's dedup record also keeps the post itself until it is acknowledged.
+   - If the store lost both, the PUT queues it again. The receiver reads it as if it were new, ratchets to the new token (§5.4.2), and treats any other lost messages as a gap (§5.3).
+   - If the receiver already read it, a transition message lands on a token the receiver no longer polls (§5.4.2), and expires. A farewell lands on the token the receiver still polls (nothing replaced it), which reads it as a replay of a message it already has and acks it.
+
+Receivers need no change, so this protects one direction as soon as that direction's sender implements it, whatever the peer runs. Other lost messages aren't kept. A lost `Location` is replaced by the next one. A lost `StoppedSharing` to a friend who is still a friend is restated by the next Keepalive (§5.7.2), for receivers that understand the restatement.
 
 ### 5.5 Storage and Memory Hygiene
 
@@ -726,10 +756,15 @@ A `StoppedSharing` message signals the deliberate end of a share session (manual
 - A stop's `ts` MUST be later than that of every `Location` sent to that peer before it, and a `Location`'s `ts` no earlier than that of every stop sent to that peer before it, even within one second or after the sender's clock steps back.
 - A stop the sender failed to queue (a storage error, say) SHOULD still be sent while the sender isn't sharing with that peer, unless a `Location` decided on after the stop is sent to them first; otherwise the peer keeps showing the last pin as current.
 
+**Restating the stop in Keepalives.** A stop that is queued but lost (by the server, §5.4.6, or any other way) has no successor: Keepalives say nothing about sharing, so the peer would show the last pin until sharing resumes. So a Keepalive to a peer the sender isn't sharing with SHOULD carry `stopped`, the `ts` of the stop in force: the latest stop to that peer, not re-dated. A sender MUST NOT include it if its latest sharing message to that peer is a `Location`, and omits it when it has no stop to restate. Keepalives sent while sharing (e.g. when the sender has no fix) carry no `stopped`.
+- The receiver applies a restated stop as if it were that `StoppedSharing`, but only to fill in a stop it never got: only when it isn't already showing the peer as stopped, and only when the restated `ts` is later than every `Location` it has from the peer (and the peer has sent one). It never moves the time of a stop it already has.
+- This is safe whichever side of a resume a Keepalive is queued on. The stop's `ts` is later than every `Location` sent before it, and every `Location` sent after it is dated no earlier (above), winning the tie. So a restatement can never override a `Location` sent after the stop. Because the value is the stop's own `ts`, repeating it every Keepalive doesn't re-date the stop. A sender that lost the stop's exact `ts` (a restart) MAY restate any value between it and the next `Location`'s, such as the time of its last message.
+- Receivers that don't understand `stopped` ignore it (they decode any `"ka"` as a plain Keepalive), so they keep the old behaviour.
+
 **Critical sender rule: "stop sharing" means "stop sending Locations," not "stop talking."**
 After emitting `StoppedSharing`, the sender MUST continue its normal Keepalive cadence. A recipient that hears nothing for `INACTIVITY_PAUSE_SECONDS` (7 days) marks the sender inactive (§13, item 4) and stops sending to them until it hears from them again; if a sender both stopped Locations *and* stopped Keepalives, every recipient would pause it within a week and the DH ratchet would stop moving, losing post-compromise security on the channel until traffic resumed. Keepalives also continue to drive the DH ratchet forward, preserving PCS during the quiet period.
 
-**Removing a friend.** If the sender is still sharing with the friend being removed, it encrypts a `StoppedSharing` to them and then deletes the session in one transaction, keeping that friend's outbox. Outbox rows need only the routing token and ciphertext, so they are delivered after the session is gone, in order (a stuck earlier message may be the DH-ratchet transition the peer needs to find the later token), and dropped undelivered once older than the server's message retention (§10.2). Its timestamp is set after the last message sent to that friend, so a same-second Location in the same batch can't override it. A friend whose `KeyExchangeInit` is still queued (the scanner never got it through) is deleted outbox and all, with no `StoppedSharing`, so the init can't pair the two after removal. Once the init has been posted the inviter may already have paired, so the farewell is sent as usual. No Keepalives follow, so the peer's session expires per §10.2.
+**Removing a friend.** If the sender is still sharing with the friend being removed, it encrypts a `StoppedSharing` to them and then deletes the session in one transaction, keeping that friend's outbox. If it isn't, the farewell restates the stop in force instead: a `StoppedSharing` with that stop's own `ts`, not re-dated. A peer that got the stop sees no change, so a removal still looks like the pause before it, and a peer whose copy was lost gets it back, which no Keepalive would do after the session is gone. A sender that never sent that peer a stop sends no farewell. Outbox rows need only the routing token and ciphertext, so they are delivered after the session is gone, in order (a stuck earlier message may be the DH-ratchet transition the peer needs to find the later token), and dropped undelivered once older than the server's message retention (§10.2). A new farewell's timestamp is set after the last message sent to that friend, so a same-second Location in the same batch can't override it. A restated one keeps the stop's own timestamp, which may be earlier than Keepalives sent since: ordering only has to hold against Locations, and none was sent after that stop. A friend whose `KeyExchangeInit` is still queued (the scanner never got it through) is deleted outbox and all, with no `StoppedSharing`, so the init can't pair the two after removal. Once the init has been posted the inviter may already have paired, so the farewell is sent as usual. No Keepalives follow, so the peer's session expires per §10.2.
 
 #### 5.7.3 Forward-Compatibility — Unknown Message Types
 
@@ -1065,6 +1100,11 @@ For a **Keepalive** (`"type": "ka"`):
 ```json
 { "type": "ka" }
 ```
+or, while the sender isn't sharing with the recipient, restating the stop in force (§5.7.2):
+```json
+{ "type": "ka", "stopped": 1711152000 }
+```
+*   `stopped` (int, optional): the `ts` of the sender's latest `StoppedSharing` to this recipient. A value that isn't an integer is ignored (a plain Keepalive).
 
 For a **Stopped-Sharing** notice (`"type": "stop"`):
 ```json
@@ -1152,6 +1192,8 @@ The server maintains a persistent map of **mailboxes** indexed by 16-byte routin
    - Keep each session frame (`type` `EncryptedMessage`) for `MAILBOX_RETENTION_SECONDS` (90 days) unless it is deleted first; keep any other payload (`KeyExchangeInit`, a version 2 `KemKeyOffer`, or an unrecognized type) for at most 7 days. A `KemKeyOffer` MUST be kept for at least 7 days from its first write, unless deleted: invite expiry (§4.5.2 step 3) relies on that lower bound. This is a server retention policy, not a cryptographic guarantee, and the 90 days are the longest a device can be away: past it, a transition frame (§5.4.1) it never read may have expired, and the session needs a re-pair. Within it nothing expires, so a returning device reads its backlog in order.
    - Keep the record that `msgId` was seen for 7 days, independently of the message. It only has to cover retries, and it is the one record kept after a message is read (§2.1.1). A retry whose message is still queued MUST NOT queue it again, even when its record has expired. A retry after both have gone queues it again; the receiver drops that copy as a replay (§8.3.1).
    - The server MUST durably persist the payload before returning `204 No Content`. Clients treat any non-2xx response as delivery failure and retain the outbox for retry.
+   - "Durably" holds within one store generation (item 4): a store restored from a backup or rolled back may have lost acknowledged posts, and it then reports a new generation.
+   - Whatever a store loses, it MUST NOT keep a post's dedup record (item 1) while losing the post itself before it was acknowledged. Writing the post no later than its record, and restoring from a consistent point in time, is enough. Otherwise the record would turn a recovering re-PUT (§5.4.6) into a no-op.
 
 2. **GET /inbox/{token}:**
    - Return up to 50 messages from the front of the queue. **Does not delete them.**
@@ -1159,6 +1201,14 @@ The server maintains a persistent map of **mailboxes** indexed by 16-byte routin
 
 3. **DELETE /inbox/{token}/{msgId}:**
    - Remove the specific message by ID from the queue. **Idempotent.**
+
+4. **Store generation.** A server that tracks generations sends a `Where-Store-Generation` header with every response to a mailbox request: an opaque string of at most 64 characters, the same for every client and every token.
+   - The server MUST change it whenever the store may have lost a post it acknowledged: a restore from a backup, a rollback to an older store, or a move to a different store.
+   - It SHOULD come from something the restore itself replaces, not an operator's action: a restore that depends on someone remembering to change it fails silently when they don't. It MUST NOT be a value only kept in the store's data, since a restore brings the old value back with the data. (A DynamoDB table's id changes with every restore; a value in the database works if the same step that restores the database rewrites it.)
+   - Every server instance sharing one store MUST report the same value at the same time. Otherwise clients routed between instances would see it change on every request.
+   - It SHOULD NOT change it otherwise. Every change makes every client re-PUT its kept frames (§5.4.6), and a frame whose dedup record has lapsed is queued again, on a token its receiver may no longer poll, until retention. So a new value per process start is too often for a server that stops when idle.
+   - A server with no generation sends no header.
+   - A client compares the value with the one returned with each kept copy's last PUT (§5.4.6). A response without the header, after the client has seen one, counts as a change: it may come from an older server that doesn't know about generations.
 
 The server exposes the mailbox API: `PUT /inbox/{token}/{msgId}`, `GET /inbox/{token}`, and `DELETE /inbox/{token}/{msgId}`.
 
@@ -1196,7 +1246,7 @@ With this design, and assuming only the advertised mailbox API and payload encry
 
 [`shared/src/commonTest/resources/vectors/where-v1-transcript.json`](../shared/src/commonTest/resources/vectors/where-v1-transcript.json) is the normative example of this protocol. It is the normative fixture for wire formats, encodings and derivations: where this document and the transcript disagree about those, the transcript records what interoperating clients do, and the document has a bug. It is not the authority on security properties (when a message may be discarded, what an ack may delete, which keys may be kept). A transcript reproduces whatever the reference implementation does, including a bug, so those properties are stated in this document and checked independently of it (by the reference implementation's conformance, schedule-interleaving and atomicity tests); a disagreement about one is settled by deciding which side is wrong, not by deferring to the transcript.
 
-The transcript is one pairing run through the protocol's pure step function (`ProtocolCore.step(state, event, now, rng)` in `shared/.../e2ee/ProtocolCore.kt`) with a fixed clock and a seeded RNG for each party. The file defines the RNG; reproducing the draws also takes the order the reference implementation makes them in (per party: the invite key pair, then the discovery secret; on a scan, the key pair, then the name nonce; on a send, the header nonce; on a DH ratchet, the new key pair). Each step records the event, the effects (mailbox puts with their exact wire bodies, acks, deliveries, cancelled transition frames, retired tokens) and the party's state afterwards. It covers:
+The transcript is one pairing run through the protocol's pure step function (`ProtocolCore.step(state, event, now, rng)` in `shared/.../e2ee/ProtocolCore.kt`) with a fixed clock and a seeded RNG for each party. The file defines the RNG; reproducing the draws also takes the order the reference implementation makes them in (per party: the invite key pair, then the discovery secret; on a scan, the key pair, then the name nonce; on a send, the header nonce; on a DH ratchet, the new key pair). Each step records the event, the effects (mailbox puts with their exact wire bodies and whether the sender keeps them past delivery, §5.4.6; acks, deliveries, cancelled transition frames, retired tokens) and the party's state afterwards. It covers:
 
 - the invite (§4.2: QR payload, discovery secret and token, the inviter's ephemeral key), the `KeyExchangeInit` (§9.3), and `SK` with both sides' initial root, chain and header keys and routing tokens (§4.4);
 - frames in each direction, every side's receive of a new DH key being a ratchet with a routing-token rotation, the transition frame on the old token (§5.4.1) and its send-side retirement (§5.4.3); Alice sends in three epochs, Bob in two;

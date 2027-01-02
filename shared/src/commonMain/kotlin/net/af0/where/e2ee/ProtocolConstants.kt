@@ -72,6 +72,13 @@ internal const val MAX_KEY_AGE_MS = 604_800_000L // 7 days in milliseconds
  */
 const val MAILBOX_RETENTION_SECONDS = 90 * 24 * 3600L
 
+/**
+ * Response header carrying the server's store generation (spec §10.2 item 4): an opaque value that
+ * changes whenever the store may have lost posts it acknowledged. A client re-PUTs its kept frames
+ * when it changes (§5.4.6).
+ */
+const val STORE_GENERATION_HEADER = "Where-Store-Generation"
+
 const val PROTOCOL_VERSION = 1
 
 /** How long an invite (QR or link) is valid for, from creation. Advertised to scanners as `expires_at`. */
@@ -83,6 +90,13 @@ const val INVITE_LIFETIME_SECONDS = 48 * 3600L
  * a scanner whose clock lags the inviter's by up to this much never accepts a dropped invite.
  */
 internal const val INVITE_EXPIRY_GRACE_SECONDS = 300L
+
+/**
+ * How long a scanner keeps its KeyExchangeInit after the scan (§5.4.6 item 2): past this the inviter
+ * can no longer hold the invite (it drops it by `expires_at` + 600 s, and `expires_at` is at most
+ * [INVITE_LIFETIME_SECONDS] after the invite was made, so before the scan).
+ */
+internal const val KEPT_INIT_LIFETIME_MILLIS = (INVITE_LIFETIME_SECONDS + 2 * INVITE_EXPIRY_GRACE_SECONDS) * 1000
 
 /** A rename keeps the shown invite only if it has at least this long left; otherwise a fresh one is minted. */
 internal const val INVITE_RENAME_MIN_REMAINING_SECONDS = 3600L

@@ -66,10 +66,27 @@ app_has_lat() { [ "$(app_query "SELECT lastLat FROM Friends")" = "$1" ]; }
 
 cli_got_lat_prefix() { cli bob poll --once | grep -q "Location from .*: $1"; }
 
+# A live friend's app sends keepalives on its own; the CLI only when told to. Without them the app
+# treats bob as unresponsive after 5 min and sends to him at most once per 5 min
+# (UNRESPONSIVE_SEND_INTERVAL_SECONDS), longer than the waits below. At most once a minute; a
+# failure is only logged, since the next call tries again. (Not through cli, which drops stderr;
+# and the command exits 0 even if the send failed, so check what it printed.)
+KEEPALIVE_AT=0
+bob_keepalive() {
+  [ $SECONDS -lt $KEEPALIVE_AT ] && return 0
+  local out
+  if ! out=$("$CLI" keepalive --state "$WORK/bob.json" 2>&1) || [[ $out != *"Keepalive sent"* ]]; then
+    echo "Warning: CLI keepalive failed: $out" >&2
+    return 0
+  fi
+  KEEPALIVE_AT=$((SECONDS + 60))
+}
+
 # Nudge the simulated location between two points >50m apart so the app has a reason to send.
 NUDGE=0
 nudge_and_check_cli() {
   local lat=$1
+  bob_keepalive
   NUDGE=$((1 - NUDGE))
   xcrun simctl location "$SIM" set "$lat$NUDGE,13.4$NUDGE" >/dev/null
   sleep 5
@@ -78,6 +95,7 @@ nudge_and_check_cli() {
 
 # After pausing, moving around for a while must not deliver a single location to the friend.
 assert_no_sends_while_paused() {
+  bob_keepalive # so it's the pause, not the unresponsive-friend throttle, that stops sends
   cli bob poll --once >/dev/null # drain anything sent before the pause
   for lat in 52.61 52.62 52.63 52.64 52.65 52.66; do
     xcrun simctl location "$SIM" set "$lat,13.45" >/dev/null

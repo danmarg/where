@@ -378,6 +378,16 @@ data class EncryptedOutboxMessage(
     val createdAt: Long = currentTimeMillis(),
 )
 
+/**
+ * A frame kept after the server acknowledged it (§5.4.6), for [friendId] (possibly removed since),
+ * with the store [generation] its last successful PUT reported (null if none).
+ */
+data class KeptFrame(
+    val friendId: String,
+    val message: EncryptedOutboxMessage,
+    val generation: String?,
+)
+
 /** Mailbox and header key for one outgoing message; see [SessionState.transportFor]. */
 internal class Transport(val token: SendToken, val headerKey: HeaderKey)
 

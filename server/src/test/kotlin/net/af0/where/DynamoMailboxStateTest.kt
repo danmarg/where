@@ -181,6 +181,17 @@ class DynamoMailboxStateTest {
     }
 
     @Test
+    fun `postResult tells a stored post from a retried msgId`() {
+        val state = store()
+        val token = freshToken()
+        assertEquals(PostResult.STORED, state.postResult(token, JsonPrimitive("hello"), "msg-1"))
+        assertEquals(PostResult.DUPLICATE, state.postResult(token, JsonPrimitive("hello"), "msg-1"))
+        assertTrue(state.deleteById(token, "msg-1"))
+        assertEquals(PostResult.DUPLICATE, state.postResult(token, JsonPrimitive("hello"), "msg-1"))
+        assertEquals(PostResult.STORED, state.postResult(token, JsonPrimitive("hello"), "msg-2"))
+    }
+
+    @Test
     fun `drain is non-destructive`() {
         val state = store()
         val token = freshToken()
@@ -708,6 +719,22 @@ class DynamoMailboxStateTest {
         assertEquals(1, state.deleteByIds(token, listOf("seed-0", "seed-0", "seed-0")))
         assertTrue(state.post(token, JsonPrimitive("a"), "after-1"))
         assertFalse(state.post(token, JsonPrimitive("b"), "after-2"))
+    }
+
+    @Test
+    fun `generation is stable across instances and changes when a table is replaced`() {
+        val client = createDynamoDbClient("test", "test", "us-east-1", endpoint())
+        val suffix = "gen_" + java.util.UUID.randomUUID().toString().take(8)
+        val messages = "test_messages_$suffix"
+        val received = "test_received_$suffix"
+        val first = DynamoMailboxState(client, messagesTable = messages, receivedIdsTable = received).also { stores += it }
+        // A restart (or a second machine) on the same tables: same generation.
+        val second = DynamoMailboxState(client, messagesTable = messages, receivedIdsTable = received).also { stores += it }
+        assertEquals(first.generation, second.generation)
+        // A restore is a new table under the old name.
+        client.deleteTable { it.tableName(messages) }
+        val restored = DynamoMailboxState(client, messagesTable = messages, receivedIdsTable = received).also { stores += it }
+        assertTrue(restored.generation != first.generation, "generation must change when a table is replaced")
     }
 
     @Test

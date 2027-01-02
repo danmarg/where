@@ -7,6 +7,9 @@ app = 'where-api'
 primary_region = 'fra'
 
 [env]
+  # Where messages are stored. Kept here, not in a Fly secret, so a move shows up in review: the
+  # privacy policy names this region and primary_region (PrivacyPolicyFactsTest).
+  AWS_REGION = 'eu-central-1'
   # Use Fly's edge-set Fly-Client-IP header for per-IP rate limiting (see Server.kt clientIp).
   TRUST_PROXY = 'true'
 

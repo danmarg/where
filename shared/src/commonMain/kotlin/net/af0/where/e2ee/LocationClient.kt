@@ -275,6 +275,19 @@ open class LocationClient(
         }
     }
 
+    // The stop in force for a Keepalive to restate (§5.7.2): the ts of the latest stop queued to
+    // them, persisted with it, or null if a Location was queued after it (sharing came back on
+    // since the caller's pause check) or we never sent one. Not a new stop and not re-dated: the
+    // stop's own ts is after every Location sent before it, and every Location decided since is
+    // dated at or after it (locationTs), where a Location wins the tie, so a Keepalive queued on
+    // either side of a resume can't override it. (The receiver's strict comparison is what makes
+    // that hold; skipping it once a Location has been queued this run is just belt and braces.)
+    // A stop queued before StopsInForce existed isn't restated: its row was never written.
+    private suspend fun restatedStopTs(friendId: String): Long? {
+        if (sharingOrderMutex.withLock { friendId in locationIsLatest }) return null
+        return store.getStopInForce(friendId)
+    }
+
     // Holding sharingOrderMutex.
     private fun stopIssuedSinceLocked(
         friendId: String,
@@ -338,6 +351,13 @@ open class LocationClient(
                     throw e
                 } catch (e: Exception) {
                     store.addDiagnosticEvent("cleanupExpiredInvites failed: ${e.message}", coalesceKey = "cleanupExpiredInvites")
+                }
+                try {
+                    store.pruneKeptFrames()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    store.addDiagnosticEvent("pruneKeptFrames failed: ${e.message}", coalesceKey = "pruneKeptFrames")
                 }
             }
 
@@ -413,8 +433,60 @@ open class LocationClient(
                 // Ignore
             }
 
+            try {
+                refreshKeptFrames()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                store.addDiagnosticEvent("refreshKeptFrames failed: ${e.message}", coalesceKey = "refreshKeptFrames")
+            }
+
             allUpdates
         }
+
+    private val keptFramesMutex = Mutex()
+
+    /**
+     * Re-PUTs every kept frame (§5.4.6) whose last PUT reported a different store generation from
+     * the latest successful response (§10.2 item 4): the store may have lost it since. A frame
+     * the store kept is a dedup no-op; one it lost is queued again, so the peer can still follow
+     * the token rotation (or the pairing, or the farewell) it carries. Order doesn't matter, though
+     * frames go in the order kept: nothing is posted to a kept frame's token after it, and a
+     * removed friend's farewell (its second kept frame) sits on the token its kept transition
+     * frame announces, which the peer reaches only through that frame.
+     *
+     * A frame whose re-PUT fails keeps its old generation, so the next poll retries it. A server
+     * error (a full or rate-limited mailbox) skips just that frame; a network failure ends the
+     * round, since the rest would fail the same way. Rounds don't overlap. A round works from a
+     * snapshot, so it may re-PUT a frame released meanwhile: harmless, as a re-PUT of any kept
+     * frame is (a dedup no-op, a copy on a token the peer no longer polls, or a replay it acks).
+     */
+    internal suspend fun refreshKeptFrames() {
+        val current = service.lastGeneration ?: return
+        if (!keptFramesMutex.tryLock()) return
+        try {
+            val now = currentTimeMillis()
+            for (kept in store.getDeliveredKeptFrames(excludingGeneration = current)) {
+                // Past its lifetime (pruned hourly): re-PUTting it would outlive the server's retention.
+                val isInit = kept.message.payload is KeyExchangeInitPayload
+                val lifetime = if (isInit) KEPT_INIT_LIFETIME_MILLIS else MAILBOX_RETENTION_SECONDS * 1000
+                if (now - kept.message.createdAt > lifetime) continue
+                val generation =
+                    try {
+                        service.post(kept.message.token, kept.message.payload)
+                    } catch (e: ServerException) {
+                        store.addDiagnosticEvent(
+                            "refreshKeptFrames: re-PUT rejected (${e.statusCode})",
+                            coalesceKey = "refreshKeptFrames rejected",
+                        )
+                        continue
+                    }
+                store.setKeptFrameGeneration(kept.friendId, kept.message.msgId, generation)
+            }
+        } finally {
+            keptFramesMutex.unlock()
+        }
+    }
 
     // Under the friend's mutex. Queues a stop that was owed but never queued (the store failed, or
     // it was cancelled first). The caller has checked we still aren't sharing with them; if we are
@@ -498,10 +570,10 @@ open class LocationClient(
         initPayload: KeyExchangeInitPayload,
     ) {
         val discoveryHex = qr.discoveryToken().toHex()
-        service.post(discoveryHex, initPayload)
+        val generation = service.post(discoveryHex, initPayload)
 
-        // WAL: Cleanup the outbox for the newly created friendship
-        store.removeFromOutbox(friendId, initPayload.msgId)
+        // WAL: Cleanup the outbox for the newly created friendship (its kept copy stays, §5.4.6)
+        store.removeFromOutbox(friendId, initPayload.msgId, generation)
     }
 
     internal suspend fun pollFriend(
@@ -703,7 +775,10 @@ open class LocationClient(
 
                 if (dueForAutomatedKeepalive) {
                     try {
-                        sendMessageToFriendInternal(friendId, MessagePlaintext.Keepalive())
+                        // Not sharing with them: restate the stop in force, so a lost
+                        // StoppedSharing doesn't leave our last pin showing (§5.7.2).
+                        val stopped = if (isPaused) restatedStopTs(friendId) else null
+                        sendMessageToFriendInternal(friendId, MessagePlaintext.Keepalive(stopped = stopped))
                     } catch (e: Exception) {
                         // Ignore
                     }
@@ -760,7 +835,8 @@ open class LocationClient(
 
     /**
      * Removes [friendId]. If we were still sharing with them, a StoppedSharing is queued first so
-     * their app shows us as stopped rather than leaving our last pin to go stale. Local only: the
+     * their app shows us as stopped rather than leaving our last pin to go stale; if we weren't,
+     * the farewell restates the stop already sent (same ts), in case it was lost. Local only: the
      * friend's outbox outlives the friend (see [E2eeManager.deleteFriendKeepingOutbox]) and is
      * delivered by [processOrphanedOutboxes] (also run by every poll), which callers should kick
      * off once their UI has updated.
@@ -777,13 +853,15 @@ open class LocationClient(
             // Nothing follows the farewell, so it can safely be dated after everything before it:
             // the receiver lets a Location win a same-second tie (as for a resume right after a
             // pause), and a stuck Location from this second may arrive in the same batch.
+            // Not sharing with them: the farewell restates the stop in force, with its own ts, so a
+            // friend who got that stop sees nothing change (a removal looks like the pause before
+            // it), and one whose copy was lost gets it (§5.7.2). None if we never sent a stop.
             val farewell =
-                if (((sharingEnabled && friend.id !in pausedFriendIds) || stopOwed) &&
-                    !pastRetention(friend)
-                ) {
-                    MessagePlaintext.StoppedSharing(ts = maxOf(currentTimeSeconds(), friend.lastSentTs + 1))
-                } else {
-                    null
+                when {
+                    pastRetention(friend) -> null
+                    (sharingEnabled && friend.id !in pausedFriendIds) || stopOwed ->
+                        MessagePlaintext.StoppedSharing(ts = maxOf(currentTimeSeconds(), friend.lastSentTs + 1))
+                    else -> restatedStopTs(friendId)?.let { MessagePlaintext.StoppedSharing(ts = it) }
                 }
             store.deleteFriendKeepingOutbox(friendId, farewell)
         }
@@ -928,8 +1006,8 @@ open class LocationClient(
         outbox: List<EncryptedOutboxMessage>,
     ) {
         for (outboxMsg in outbox) {
-            service.post(outboxMsg.token, outboxMsg.payload)
-            store.removeFromOutbox(friendId, outboxMsg.msgId)
+            val generation = service.post(outboxMsg.token, outboxMsg.payload)
+            store.removeFromOutbox(friendId, outboxMsg.msgId, generation)
         }
     }
 

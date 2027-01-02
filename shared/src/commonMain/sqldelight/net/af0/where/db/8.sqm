@@ -1,0 +1,15 @@
+CREATE TABLE KeptFrames (
+    msgId TEXT NOT NULL PRIMARY KEY,
+    friendId TEXT NOT NULL,
+    token TEXT NOT NULL,
+    payloadBlob BLOB NOT NULL,
+    createdAt INTEGER NOT NULL,
+    isInit INTEGER NOT NULL,
+    delivered INTEGER NOT NULL DEFAULT 0,
+    generation TEXT
+);
+
+CREATE TABLE StopsInForce (
+    friendId TEXT NOT NULL PRIMARY KEY,
+    ts INTEGER NOT NULL
+);

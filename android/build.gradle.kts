@@ -1,5 +1,10 @@
 import com.android.build.api.variant.FilterConfiguration
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.artifacts.result.ResolvedComponentResult
+import org.gradle.api.artifacts.result.ResolvedDependencyResult
+import org.gradle.api.artifacts.type.ArtifactTypeDefinition
 import java.util.Properties
+import java.util.zip.ZipFile
 
 plugins {
     alias(libs.plugins.android.application)
@@ -63,8 +68,8 @@ android {
         applicationId = "net.af0.where"
         minSdk = 26
         targetSdk = 36
-        versionCode = 160
-        versionName = "2026.11.29.5"
+        versionCode = 168
+        versionName = "2027.01.02.1"
 
         // JNA (a transitive dep of the libsodium bindings) ships dispatch stubs for
         // legacy ABIs no Android device has used in years (armeabi, mips, mips64),
@@ -203,7 +208,49 @@ gradle.taskGraph.whenReady {
     }
 }
 
+// Google Play services AARs carry the notices of the open source code inside them, but outside
+// what gets packaged. Collect them into one asset, which the licenses screen shows (gms only).
+@CacheableTask
+abstract class PlayServicesLicensesTask : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val aars: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun collect() {
+        val notices =
+            aars.files.sortedBy { it.name }.mapNotNull { aar ->
+                ZipFile(aar).use { zip ->
+                    zip.getEntry("third_party_licenses.txt")?.let { entry ->
+                        zip.getInputStream(entry).use { it.readBytes().decodeToString().trim() }
+                    }
+                }
+            }.distinct()
+        check(notices.isNotEmpty()) { "No third_party_licenses.txt in any Play services AAR" }
+        val file = outputDir.file("licenses/play-services.txt").get().asFile
+        file.parentFile.mkdirs()
+        file.writeText(notices.joinToString("\n\n", postfix = "\n"))
+    }
+}
+
 androidComponents {
+    onVariants(selector().withFlavor("store" to "gms")) { variant ->
+        val task =
+            tasks.register<PlayServicesLicensesTask>("collect${variant.name.replaceFirstChar(Char::uppercase)}PlayServicesLicenses") {
+                aars.from(
+                    variant.runtimeConfiguration.incoming
+                        .artifactView {
+                            attributes.attribute(ArtifactTypeDefinition.ARTIFACT_TYPE_ATTRIBUTE, "aar")
+                            componentFilter { it is ModuleComponentIdentifier && it.group == "com.google.android.gms" }
+                        }.files,
+                )
+            }
+        variant.sources.assets?.addGeneratedSourceDirectory(task, PlayServicesLicensesTask::outputDir)
+    }
+
     // F-Droid requires each per-ABI split APK to have a distinct versionCode, ordered
     // armeabi-v7a < arm64-v8a < x86 < x86_64. The universal APK and the AAB (Play Store)
     // output are untouched, since they have no ABI filter.
@@ -251,4 +298,26 @@ dependencies {
     "fdroidImplementation"(libs.maplibre)
 
     debugImplementation(libs.compose.ui.test.manifest)
+}
+
+// Tells LicensesTest what each flavor's release build ships, so a new dependency can't go
+// unlisted on the licenses screen.
+listOf("Gms", "Fdroid").forEach { store ->
+    tasks.withType<Test>().matching { it.name.startsWith("testStandard$store") }.configureEach {
+        val modules =
+            configurations.named("standard${store}ReleaseRuntimeClasspath").flatMap { classpath ->
+                classpath.incoming.resolutionResult.rootComponent.map { root ->
+                    val seen = mutableSetOf<ResolvedComponentResult>()
+                    val queue = ArrayDeque(listOf(root))
+                    while (queue.isNotEmpty()) {
+                        val component = queue.removeFirst()
+                        if (!seen.add(component)) continue
+                        component.dependencies.filterIsInstance<ResolvedDependencyResult>().forEach { queue.add(it.selected) }
+                    }
+                    seen.mapNotNull { it.id as? ModuleComponentIdentifier }.map { "${it.group}:${it.module}" }.sorted()
+                }
+            }
+        inputs.property("releaseModules", modules)
+        jvmArgumentProviders.add(CommandLineArgumentProvider { listOf("-Dwhere.releaseModules=${modules.get().joinToString(",")}") })
+    }
 }
