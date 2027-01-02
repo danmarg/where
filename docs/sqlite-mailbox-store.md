@@ -502,7 +502,7 @@ Not tried yet: S3 itself, a Fly volume, and the import at full size against real
 
 ## Decisions for the owner
 
-- **Backup target:** S3 is the recommendation (see [Cost](#cost)); R2 was the original plan.
+- **Decided:** backups go to S3 in eu-central-1, not R2 (see [Cost](#cost)).
 - **Decided:** the store-generation header (built in #516; the DynamoDB generation comes from the
   table IDs). A lost stop is restated by Keepalives rather than kept and re-PUT; a removal
   farewell is kept.
