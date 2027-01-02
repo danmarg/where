@@ -29,7 +29,7 @@ check() {
 bool() { [ "$1" = 1 ] && echo true || echo false; }
 
 # Expected results per cell, in the query order of matrix.pv.in (secretB secretA agree ssec reach
-# inviteKey inj inviteDS hash). Matching is positional, so keep the order in step with the file.
+# inviteKey inj inviteDS hash closed closedBy closedReach). Matching is positional, so keep the order in step with the file.
 for tamper in 0 1; do
  for leak in 0 1; do
   [ "$tamper" = 1 ] && [ "$leak" = 0 ] && continue   # tampering implies leaking
@@ -42,10 +42,14 @@ for tamper in 0 1; do
     if [ $leak = 1 ] && [ $x = 1 ] && [ $m = 1 ]; then ssec=false; else ssec=true; fi
     # same keys, same transcript: lost when the invite is disclosed and X25519 is broken (§4.5.6)
     if [ $leak = 1 ] && [ $x = 1 ]; then hash=false; else hash=true; fi
+    # a notice means Alice closed the invite: always, unless Bob scanned the attacker's invite.
+    # Which init it names: only while the invite is secret (a holder can reseal a real notice, §4.5.9)
+    if [ $tamper = 1 ]; then cl=false; else cl=true; fi
+    if [ $leak = 1 ]; then clby=false; else clby=true; fi
     label="leak=$leak tamper=$tamper X25519-broken=$x MLKEM-broken=$m"
     sed -e "s/@LEAK@/$(bool $leak)/g" -e "s/@TAMPER@/$(bool $tamper)/g" \
         -e "s/@X@/$(bool $x)/g" -e "s/@M@/$(bool $m)/g" matrix.pv.in > "$tmp/c_${leak}${tamper}${x}${m}.pv"
-    check "$label" "$tmp/c_${leak}${tamper}${x}${m}.pv" $sb $sa true $ssec false $ek $inj $ek $hash
+    check "$label" "$tmp/c_${leak}${tamper}${x}${m}.pv" $sb $sa true $ssec false $ek $inj $ek $hash $cl $clby false
   done; done
  done
 done
@@ -90,7 +94,7 @@ for cell in "${ephemeral_cells[@]}"; do
       -e "s/@DS@/$(bool $DS)/g" -e "s/@B@/$(bool $B)/g" -e "s/@R@/$(bool $R)/g" \
       -e "s/@EK@/$(bool $EK)/g" ephemeral.pv.in > "$tmp/e_${cell// /}.pv"
   check "ephemeral invite=$I X25519=$X MLKEM=$M late=$LATE A=$A KS=$KS DS=$DS B=$B R=$R EK=$EK" \
-    "$tmp/e_${cell// /}.pv" $sb $sa true $ssec false
+    "$tmp/e_${cell// /}.pv" $sb $sa true $ssec false true
 done
 
 # Negative control: Bob skips the commitment check, so an attacker holding the

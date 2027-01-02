@@ -11,7 +11,8 @@
    secretA  Alice's secret stays secret
    agree    matching Safety Numbers => same SK
    ssec     a pairing with matching Safety Numbers has an SK the attacker does not know
-   reach    such a pairing exists; "false" means reachable *)
+   reach    such a pairing exists; "false" means reachable
+   closed   a scanner takes a closing notice only for an invite Alice closed (§4.5.9) *)
 
 query attacker(secretB).
 query attacker(secretA).
@@ -21,5 +22,8 @@ query sn: bitstring, k: key;
   event(AliceSN(sn, k)) && event(BobSN(sn, k)) && attacker(k) ==> false.
 query sn: bitstring, k: key;
   event(AliceSN(sn, k)) && event(BobSN(sn, k)) ==> false.
+
+query k: bitstring, a: bitstring, a2: bitstring;
+  event(BobClosed(k, a)) ==> event(AliceClosed(k, a2)).
 
 process MainLeak(@LEAK@, false, @X@, @M@, true, @EK@, @LATE@, @A@, @KS@, @DS@, @B@, @R@)

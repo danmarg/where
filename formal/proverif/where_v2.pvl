@@ -13,7 +13,12 @@
        optionally replaced in transit (Bob then reads it from the public
        channel, so the attacker can supply any invite it can build).
      - The KemKeyOffer over the public channel, and Bob's check of kem_ek
-       against the commitment kem_commit = H(KemCommit, kem_ek).
+       against the commitment kem_commit = H(KemCommit, H(kem_ek), close_commit).
+     - The InviteClosed notice (spec §4.5.9): Alice posts one naming the init
+       she accepted, or, in a parallel branch that can run at any time, one
+       naming none (a cancelled invite). A scanner checks a notice against
+       kem_commit. That she posts only one of the two is not modelled, nor
+       the notice's AAD (its mailbox token).
      - Optionally, a later leak of EK_A.pub alone (Bob's ratchet state holds
        it until his first DH ratchet step, spec §8.2), to check that it gives nothing about the rendezvous.
      - Bob's encapsulation, the handshake hash, the hybrid SK, the key
@@ -61,6 +66,7 @@ fun exp2bit(exponent): bitstring [typeConverter].
 fun kemsk2bit(kemsk): bitstring [typeConverter].
 fun coins2bit(coins): bitstring [typeConverter].
 fun G2bit(G): bitstring [typeConverter].
+fun kempk2bit(kempk): bitstring [typeConverter].
 
 (* X25519 as Diffie-Hellman over a group *)
 const g: G [data].
@@ -87,6 +93,7 @@ reduc forall k: key, m: bitstring; sdec(k, senc(k, m)) = m.
 fun ktok(key, bitstring): bitstring.         (* routing token from the root key *)
 const L_commit, L_hs, L_sk, L_confirm, L_sn: bitstring.
 const L_tok_disc, L_tok_offer, L_fp: bitstring.
+const L_closec, L_closek, L_initid, none: bitstring.
 
 (* Breaking oracles: switched on per scenario *)
 reduc forall x: exponent; dlog(exp(g, x)) = x [private].
@@ -101,6 +108,8 @@ event BobInit(G, G, bitstring, key).      (* EK_A.pub, EK_B.pub, handshake_hash,
 event AliceAccept(G, G, bitstring, key).
 event BobSN(bitstring, key).              (* Safety Number, SK *)
 event AliceSN(bitstring, key).
+event AliceClosed(bitstring, bitstring).  (* kem_commit, the accepted init_id or none *)
+event BobClosed(bitstring, bitstring).    (* a scanner took a notice: kem_commit, init_id *)
 event InviteDS(bitstring).                (* discovery_secret, to ask whether the attacker learns it *)
 event InviteKey(G).                       (* EK_A.pub, likewise *)
 
@@ -115,7 +124,10 @@ let Alice(leakInvite: bool, leakEK: bool, late: bool, leakA: bool, leakKS: bool,
   let ekA = exp(g, a) in
   let kemek = kempk_of(ks) in
   new ds: bitstring;                                      (* random, as in version 1 *)
-  let kc = H((L_commit, kemek)) in                        (* §4.5.2 step 2 *)
+  new cs: bitstring;                                      (* close_secret *)
+  let cc = H((L_closec, cs)) in                           (* close_commit *)
+  let kc = H((L_commit, H(kempk2bit(kemek)), cc)) in      (* §4.5.2 step 2 *)
+  let kclose = kdf(ds, L_closek) in                       (* K_close, §4.5.9 *)
   event InviteKey(ekA);
   event InviteDS(ds);
   (
@@ -130,17 +142,22 @@ let Alice(leakInvite: bool, leakEK: bool, late: bool, leakA: bool, leakKS: bool,
   | out(c, kdf(ds, L_tok_disc))
   | out(c, kdf(ds, L_tok_offer))
   | out(c, H((L_fp, ekA)))
+  | (event AliceClosed(kc, none);                         (* cancelled, §4.5.9 *)
+     out(c, senc(kclose, (cs, H(kempk2bit(kemek)), none))))
   | (
-    out(c, kemek);                                        (* KemKeyOffer *)
+    out(c, (kemek, cc));                                  (* KemKeyOffer *)
     in(c, (ekB: G, ct: bitstring, conf: bitstring));      (* KeyExchangeInit *)
     let ss = decaps(ks, ct) in
     let dh = exp(ekB, a) in
-    let hh = H((L_hs, ekA, ds, kc, kemek, ekB, ct)) in    (* §4.5.3 step 5 *)
+    let hh = H((L_hs, ekA, ds, kc, kemek, ekB, ct, cc)) in (* §4.5.3 step 5 *)
     let sk = kdfs(ds, (ss, dh), (L_sk, hh)) in            (* §4.5.3 step 6 *)
     if conf = mac(kconf(sk), (L_confirm, hh)) then        (* §4.5.3 step 7 *)
     let sn = H((L_sn, ekA, ekB, hh)) in                   (* §4.5.3 step 8 *)
     event AliceAccept(ekA, ekB, hh, sk);
     event AliceSN(sn, sk);
+    let acc = H((L_initid, ekB, ct)) in
+    event AliceClosed(kc, acc);                           (* InviteClosed, §4.5.9 *)
+    out(c, senc(kclose, (cs, H(kempk2bit(kemek)), acc)));
     (* A routing token carries both fingerprints, SHA-256 of each public key (§8.3). *)
     out(c, ktok(sk, (H((L_fp, ekA)), H((L_fp, ekB)))));
     out(c, senc(ksess(sk), secretA))
@@ -150,15 +167,21 @@ let Alice(leakInvite: bool, leakEK: bool, late: bool, leakA: bool, leakKS: bool,
    attacker can also change the invite in transit. *)
 let Bob(inviteCh: channel, checkCommit: bool, late: bool, leakB: bool, leakR: bool) =
   in(inviteCh, (ekA: G, ds: bitstring, kc: bitstring));   (* scan *)
-  in(c, kemek: kempk);                                    (* fetched offer *)
-  if (not(checkCommit)) || kc = H((L_commit, kemek)) then (* §4.5.3 step 2 *)
+  (* A closing notice, looked for when scanning and while pending (§4.5.9). *)
+  (in(c, notice: bitstring);
+   let (cs: bitstring, hk: bitstring, acc: bitstring) = sdec(kdf(ds, L_closek), notice) in
+   if kc = H((L_commit, hk, H((L_closec, cs)))) then
+   event BobClosed(kc, acc))
+  | (
+  in(c, (kemek: kempk, cc: bitstring));                   (* fetched offer *)
+  if (not(checkCommit)) || kc = H((L_commit, H(kempk2bit(kemek)), cc)) then (* §4.5.3 step 2 *)
   new b: exponent;
   new r: coins;
   let ekB = exp(g, b) in
   let ct = kemct(kemek, r) in
   let ss = kemss(kemek, r) in
   let dh = exp(ekA, b) in
-  let hh = H((L_hs, ekA, ds, kc, kemek, ekB, ct)) in
+  let hh = H((L_hs, ekA, ds, kc, kemek, ekB, ct, cc)) in
   let sk = kdfs(ds, (ss, dh), (L_sk, hh)) in
   let sn = H((L_sn, ekA, ekB, hh)) in
   event BobInit(ekA, ekB, hh, sk);
@@ -168,7 +191,7 @@ let Bob(inviteCh: channel, checkCommit: bool, late: bool, leakB: bool, leakR: bo
   | (
   out(c, (ekB, ct, mac(kconf(sk), (L_confirm, hh))));
   out(c, ktok(sk, (H((L_fp, ekA)), H((L_fp, ekB)))));
-  out(c, senc(ksess(sk), secretB))).
+  out(c, senc(ksess(sk), secretB)))).
 
 (* leakInvite: the attacker can read the invite.
    tamperInvite: it can also replace the invite before Bob scans it, so Bob

@@ -13,7 +13,10 @@
    hash      an Alice acceptance and a Bob session with the same two X25519 keys have the same
              handshake hash. FALSE (expected) when the invite is disclosed and X25519 is broken:
              the attacker swaps kem_ct and Alice accepts under Bob's real key (spec §4.5.6),
-             which only the transcript in the Safety Number detects (see `agree`). *)
+             which only the transcript in the Safety Number detects (see `agree`).
+   closed    a scanner takes a closing notice only for an invite Alice closed (§4.5.9)
+   closedBy  and it names the init she accepted (or none)
+   closedReach a scanner can take a notice; "false" means reachable *)
 
 query attacker(secretB).
 query attacker(secretA).
@@ -31,5 +34,11 @@ query x: bitstring; event(InviteDS(x)) && attacker(x) ==> false.
 
 query a: G, b: G, h: bitstring, h2: bitstring, k: key, k2: key;
   event(AliceAccept(a, b, h, k)) && event(BobInit(a, b, h2, k2)) ==> h = h2.
+
+query k: bitstring, a: bitstring, a2: bitstring;
+  event(BobClosed(k, a)) ==> event(AliceClosed(k, a2)).
+query k: bitstring, a: bitstring;
+  event(BobClosed(k, a)) ==> event(AliceClosed(k, a)).
+query k: bitstring, a: bitstring; event(BobClosed(k, a)) ==> false.
 
 process Main(@LEAK@, @TAMPER@, @X@, @M@, true, false)

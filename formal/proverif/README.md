@@ -1,6 +1,6 @@
 # ProVerif model of the version 2 bootstrap
 
-A symbolic model of the proposed hybrid X25519 + ML-KEM-768 bootstrap ([spec §4.5](../../docs/e2ee-location-sync.md#45-hybrid-post-quantum-bootstrap-protocol-version-2--proposed)). It checks the claims of [§4.5.8](../../docs/e2ee-location-sync.md#458-security-claims-assumptions-and-invariants).
+A symbolic model of the proposed hybrid X25519 + ML-KEM-768 bootstrap ([spec §4.5](../../docs/e2ee-location-sync.md#45-hybrid-post-quantum-bootstrap-protocol-version-2--proposed)). It checks the claims of [§4.5.8](../../docs/e2ee-location-sync.md#458-security-claims-assumptions-and-invariants) and [§4.5.9](../../docs/e2ee-location-sync.md#459-telling-a-scanner-that-the-invite-is-closed).
 
 **Status:** `run.sh` passes with ProVerif 2.05: 12 matrix cells, 16 ephemeral-leak cells, one negative control and one scenario for a leak of `EK_A.pub` alone, every query at its expected result. `run.sh` also fails if ProVerif exits non-zero.
 
@@ -36,6 +36,9 @@ Each of X25519 and ML-KEM-768 is intact or broken by an oracle that returns the 
 | `inj` | each Alice acceptance has one Bob session, same keys, transcript and SK | true only while the invite is secret. Where it is false the plain correspondence fails too (ProVerif prints an extra "even event" line), so the result says nothing about injectivity there |
 | `inviteDS` | the attacker never learns `discovery_secret` | true only while the invite is secret |
 | `hash` | an Alice acceptance and a Bob session with the same X25519 keys have the same handshake hash | **false** when the invite is disclosed and X25519 is broken: the attack of spec §4.5.6, caught only by the Safety Number's transcript |
+| `closed` | a scanner takes a closing notice (spec §4.5.9) only for an invite Alice closed | true, except invite replaced: the commitment Bob scanned is then the attacker's |
+| `closedBy` | and the notice names the init she accepted, or none | true only while the invite is secret: a holder can reseal a real notice |
+| `closedReach` | a scanner can take a notice | false (reachable), in all cells |
 
 The model puts the discovery and offer tokens, the fingerprint of `EK_A.pub` (a worst case; it is only ever an input to deriving routing tokens), and a routing token derived from both fingerprints on the public channel. `inviteKey` and `inviteDS` therefore check that none of them reveals `EK_A.pub` or `discovery_secret`. They are close to regression guards for the model text, since symbolically nothing inverts a hash.
 
@@ -57,6 +60,8 @@ The model puts the discovery and offer tokens, the fingerprint of `EK_A.pub` (a 
 - the X25519 output: from `EK_A.priv`, or from `EK_A.pub` together with `EK_B.priv` or a break of X25519;
 - `discovery_secret`, the HKDF salt (and a transcript field).
 
+Every cell also checks `closed`: none of these leaks lets anyone forge a closing notice. A leak of `close_secret` itself is not modelled; it would.
+
 `SK` is known exactly when the attacker has all three. Alice's secret also goes to anyone who can pair as Bob during the handshake, that is, who then holds `discovery_secret` and `EK_A.pub`. The cells show that any one leaked private value leaves the session as safe as the other primitive is; that Alice's seed, or Bob's `m`, falls back to version 1; that Bob's bootstrap-window state (`EK_B.priv` and `EK_A.pub`) with ML-KEM broken, and both of Alice's private keys without `discovery_secret`, are still covered by the salt; and that Alice's whole pending invite gives `SK` away, which is expected.
 
 ## Limits
@@ -72,5 +77,7 @@ ProVerif 2.05 or later must be on `PATH`: `opam install proverif`, or `nix build
 ```
 
 ## Mutation coverage
+
+For the closing notice, the harness catches dropping the scanner's check against `kem_commit`, deriving `close_secret` from `EK_A.priv` instead of drawing it at random, and revealing `close_secret` before the invite closes. It does **not** test the notice's AAD (not modelled).
 
 The harness catches removing the transcript from the Safety Number, `kem_ct` from the transcript, `discovery_secret` from both the salt and the transcript (through `scenario_ek_leak` and two ephemeral cells), `kem_ek` from the commitment, the commitment check, the confirmation check, or either secret from `SK`, and deriving `discovery_secret` from `EK_A.pub` again. It does **not** catch dropping `discovery_secret` from only one of the salt and `handshake_hash`, or `handshake_hash` from `SK`'s `info` while the salt stays: either one alone keeps `SK` dependent on `discovery_secret`, and a symbolic model can't tell the salt's standard-model argument from the transcript's random-oracle one (spec §4.5.3 step 6). Nor does it catch dropping `handshake_hash` from the key confirmation, or `EK_A`, `EK_B`, `kem_ek` or `kem_commit` from the transcript, because the Safety Number carries the transcript and the queries only reach it there (`kem_commit` is also implied by `kem_ek`). Spec §4.5.3 step 5's claim that the key confirmation also takes the hash is a design choice that this model does not test, as is the binding of `expires_at` (not modelled).
