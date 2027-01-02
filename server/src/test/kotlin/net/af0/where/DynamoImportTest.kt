@@ -122,8 +122,8 @@ class DynamoImportTest {
         var scans = 0
         val result = import(intercepting { scans = it + 1 })
         assertTrue(scans > 2, "expected several pages, got $scans scans")
-        assertEquals(DynamoImport.Counts(scanned = 401, inserted = 401, expired = 0, malformed = 0), result.messages)
-        assertEquals(DynamoImport.Counts(scanned = 402, inserted = 402, expired = 0, malformed = 0), result.receivedIds)
+        assertEquals(DynamoImport.Counts(scanned = 401, live = 401, added = 401, expired = 0, malformed = 0), result.messages)
+        assertEquals(DynamoImport.Counts(scanned = 402, live = 402, added = 402, expired = 0, malformed = 0), result.receivedIds)
         assertTrue(sqlite.initialized)
         for ((token, drained) in expected) {
             assertEquals(40.takeIf { token != "init" } ?: 1, drained?.size)
@@ -146,8 +146,8 @@ class DynamoImportTest {
         putRaw(messages, "token" to s("t"), "msgId" to s("no-expiry"), "postedAt" to n(now), "payload" to s("1"))
         putRaw(received, "token" to s("t"), "msgId" to s("old"), "expiresAt" to n(now / 1000 - 1))
         val result = import()
-        assertEquals(DynamoImport.Counts(scanned = 5, inserted = 1, expired = 1, malformed = 3), result.messages)
-        assertEquals(DynamoImport.Counts(scanned = 1, inserted = 0, expired = 1, malformed = 0), result.receivedIds)
+        assertEquals(DynamoImport.Counts(scanned = 5, live = 1, added = 1, expired = 1, malformed = 3), result.messages)
+        assertEquals(DynamoImport.Counts(scanned = 1, live = 0, added = 0, expired = 1, malformed = 0), result.receivedIds)
         assertEquals(listOf("\"ok\""), sqlite.drain("t")?.map { it.toString() })
     }
 
@@ -155,21 +155,35 @@ class DynamoImportTest {
     fun `throttling is waited out`() {
         dynamo().use { it.post("t", frame("m"), "m") }
         val result = import(intercepting { if (it < 5) throw throttled })
-        assertEquals(1, result.messages.inserted)
+        assertEquals(1, result.messages.added)
     }
 
     @Test
-    fun `an import that died halfway starts over, and a finished one never runs again`() {
+    fun `an import that died halfway starts over`() {
         dynamo().use { it.post("t", frame("m"), "m") }
         // The messages are in when the second table's scan fails.
         assertFailsWith<IllegalStateException> { import(intercepting { if (it == 1) error("died") }) }
         assertEquals(1, sqlite.messageCount())
         assertFalse(sqlite.initialized)
 
-        assertEquals(1, import().messages.inserted)
+        assertEquals(1, import().messages.added)
         assertEquals(1, sqlite.messageCount())
-        assertFailsWith<IllegalStateException> { import() }
-        assertEquals(1, sqlite.messageCount())
+    }
+
+    @Test
+    fun `a store already in use only gets what it is missing`() {
+        dynamo().use {
+            it.post("t", frame("m1"), "m1")
+            it.post("t", frame("m2"), "m2")
+        }
+        import()
+        sqlite.deleteById("t", "m1") // DynamoDB still has it: a lost write, as far as the import can tell.
+        sqlite.post("t", frame("only-sqlite"), "only-sqlite")
+        val result = import()
+        assertEquals(2, result.messages.live)
+        assertEquals(1, result.messages.added)
+        assertEquals(0, result.receivedIds.added)
+        assertEquals(listOf(frame("m1"), frame("m2"), frame("only-sqlite")), sqlite.drain("t"))
     }
 
     @Test

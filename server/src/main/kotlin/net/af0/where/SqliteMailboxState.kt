@@ -100,7 +100,12 @@ class SqliteMailboxState(
         if (stored != null && stored == beside) return stored
         val new = "sqlite-${UUID.randomUUID()}"
         // The database first: after a crash in between, the file doesn't match and it changes again.
-        write { it.putMeta(META_GENERATION, new) }
+        write {
+            it.putMeta(META_GENERATION, new)
+            // Brought back from a backup, it may lack writes that DynamoDB has: fill it in again
+            // before it serves. (A store that had replaced DynamoDB has nothing to be filled from.)
+            if (stored != null && it.meta(META_ROLE) != Role.ALONE.name) it.putMeta(META_ROLE, Role.STALE.name)
+        }
         writeDurably(generationFile, new)
         val what = if (stored == null) "New SQLite mailbox store" else "SQLite mailbox store was restored or moved"
         LoggerFactory.getLogger("Server").warn("$what: clients will re-send their kept frames")
@@ -129,6 +134,28 @@ class SqliteMailboxState(
     /** Accepts the store's contents as complete; [how] is only a note. */
     internal fun markInitialized(how: String) = write { it.putMeta(META_INITIALIZED, how) }
 
+    /**
+     * What the store was last used as. It decides whether it can be trusted to serve, and whether
+     * DynamoDB can (docs/sqlite-mailbox-store.md, Migration).
+     */
+    internal enum class Role {
+        /** Nothing known: new, restored from a backup, or the server ran without it. Lacks writes. */
+        STALE,
+
+        /** Mirrors DynamoDB, which serves. A failed write is only logged, so it may lack some. */
+        SHADOW,
+
+        /** Serves, with every write in DynamoDB too: either can take over from the other. */
+        PRIMARY,
+
+        /** Serves on its own; what's in DynamoDB is out of date. */
+        ALONE,
+    }
+
+    internal var role: Role
+        get() = getMeta(META_ROLE)?.let { Role.valueOf(it) } ?: Role.STALE
+        set(value) = write { it.putMeta(META_ROLE, value.name) }
+
     /** Empties a store whose import didn't finish. Never one that is [initialized]. */
     internal fun clearForImport() {
         check(!initialized) { "Refusing to import into a store that is already in use" }
@@ -148,23 +175,36 @@ class SqliteMailboxState(
 
     internal class ImportedReceivedId(val token: String, val msgId: String, val expiresAtSec: Long)
 
-    internal fun importMessages(rows: List<ImportedMessage>) =
+    /** Adds the rows that aren't there yet, and returns how many that was. */
+    internal fun importMessages(rows: List<ImportedMessage>): Int =
         write { c ->
-            c.prepareStatement(INSERT_MESSAGE).use { st ->
-                for (r in rows) {
+            c.prepareStatement("$INSERT_MESSAGE ON CONFLICT (token, msg_id) DO NOTHING").use { st ->
+                rows.sumOf { r ->
                     st.bind(r.token, r.msgId, r.postedAtMs, r.expiresAtSec, r.payload)
                     st.executeUpdate()
                 }
             }
         }
 
-    internal fun importReceivedIds(rows: List<ImportedReceivedId>) =
+    /** Like [importMessages]. */
+    internal fun importReceivedIds(rows: List<ImportedReceivedId>): Int =
         write { c ->
-            c.prepareStatement(UPSERT_RECEIVED_ID).use { st ->
-                for (r in rows) {
+            c.prepareStatement("$INSERT_RECEIVED_ID ON CONFLICT (token, msg_id) DO NOTHING").use { st ->
+                rows.sumOf { r ->
                     st.bind(r.token, r.msgId, r.expiresAtSec)
                     st.executeUpdate()
                 }
+            }
+        }
+
+    /** Every live message of [token] as stored, in delivery order; for comparing stores. Not rate-limited. */
+    internal fun livePayloads(token: String): List<String> =
+        read { c ->
+            c.prepareStatement(
+                "SELECT payload FROM messages INDEXED BY messages_by_time WHERE token = ? AND expires_at > ? ORDER BY posted_at, id",
+            ).use { st ->
+                st.bind(token, clock() / 1000)
+                st.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.getString(1)) } }
             }
         }
 
@@ -372,12 +412,12 @@ class SqliteMailboxState(
         }
     }
 
-    private fun getMeta(key: String): String? =
-        synchronized(writeLock) {
-            writer.prepareStatement("SELECT value FROM store_meta WHERE key = ?").use { st ->
-                st.bind(key)
-                st.executeQuery().use { rs -> if (rs.next()) rs.getString(1) else null }
-            }
+    private fun getMeta(key: String): String? = synchronized(writeLock) { writer.meta(key) }
+
+    private fun Connection.meta(key: String): String? =
+        prepareStatement("SELECT value FROM store_meta WHERE key = ?").use { st ->
+            st.bind(key)
+            st.executeQuery().use { rs -> if (rs.next()) rs.getString(1) else null }
         }
 
     private fun Connection.putMeta(
@@ -444,12 +484,13 @@ class SqliteMailboxState(
         private const val SCHEMA_VERSION = 1L
         private const val META_GENERATION = "generation"
         private const val META_INITIALIZED = "initialized"
+        private const val META_ROLE = "role"
 
         private const val INSERT_MESSAGE =
             "INSERT INTO messages (token, msg_id, posted_at, expires_at, payload) VALUES (?, ?, ?, ?, ?)"
+        private const val INSERT_RECEIVED_ID = "INSERT INTO received_ids (token, msg_id, expires_at) VALUES (?, ?, ?)"
         private const val UPSERT_RECEIVED_ID =
-            "INSERT INTO received_ids (token, msg_id, expires_at) VALUES (?, ?, ?) " +
-                "ON CONFLICT (token, msg_id) DO UPDATE SET expires_at = excluded.expires_at"
+            "$INSERT_RECEIVED_ID ON CONFLICT (token, msg_id) DO UPDATE SET expires_at = excluded.expires_at"
 
         private val SCHEMA =
             listOf(
