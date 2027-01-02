@@ -57,7 +57,8 @@ open class LocationClient(
     private val service = MailboxService(baseUrl, mailbox)
 
     // Shared by sendLocation() and sendRecoveryKeepalives() - a friend is eligible for routine
-    // outbound traffic unless individually paused or stale. Stops ignore staleness: a friend we
+    // outbound traffic unless individually paused, stale, or never
+    // having answered our scan of their invite. Stops ignore staleness: a friend we
     // paused can still come back (within MAILBOX_RETENTION_SECONDS) and read our earlier
     // Locations, so they must find the stop after them too. Past that retention (see
     // [pastRetention]) the session can't recover and our earlier frames have expired, so a stop
@@ -65,7 +66,7 @@ open class LocationClient(
     private fun isActiveFriend(
         friend: FriendEntry,
         pausedFriendIds: Set<String>,
-    ): Boolean = friend.id !in pausedFriendIds && !friend.isStale
+    ): Boolean = friend.id !in pausedFriendIds && !friend.isStale && !friend.inviteUnanswered
 
     // Sending fresh GPS fixes every 30s is wasted radio/battery/server-write cost if this
     // friend's client isn't alive to read them - automated keepalives (§5.3) mean any live

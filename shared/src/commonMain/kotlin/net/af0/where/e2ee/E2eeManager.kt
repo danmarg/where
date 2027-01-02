@@ -102,6 +102,19 @@ data class FriendEntry(
             return lastPollTs - lastRecvTs > MAILBOX_RETENTION_SECONDS - REPAIR_WARNING_MARGIN_SECONDS
         }
 
+    /**
+     * We scanned their invite and never heard back, and by now they can no longer accept (they drop
+     * the invite by then; someone else may have used it). Until then an unconfirmed friend is just
+     * waiting. Judged from a poll that drained the mailbox, like [mayNeedRepair], so a device that
+     * was off doesn't show it before looking for the acceptance. We stop sending to them but keep
+     * polling, and a late acceptance clears it.
+     */
+    val inviteUnanswered: Boolean
+        get() {
+            if (isConfirmed || lastRecvTs == Long.MAX_VALUE || !isCaughtUp) return false
+            return lastPollTs - lastRecvTs > INVITE_LIFETIME_SECONDS + 2 * INVITE_EXPIRY_GRACE_SECONDS
+        }
+
     val id: String get() = canonicalId(session.aliceFp, session.bobFp)
     val safetyNumber: String get() = formatSafetyNumber(safetyNumber(session.safetyNumberIkm))
 
@@ -290,27 +303,15 @@ class E2eeManager(
         }
     }
 
+    /**
+     * Drops our own expired invites. Friends whose invite we scanned and who never answered stay,
+     * shown as such ([FriendEntry.inviteUnanswered]), until the user removes them.
+     */
     suspend fun cleanupExpiredInvites() {
         val now = currentTimeSeconds()
-        val unconfirmedExpired =
-            persistence.withMetadataLock {
-                val (kept, expired) = pendingInvites.partition { now <= it.retainUntil() }
-                if (expired.isNotEmpty()) pendingInvites = kept
-
-                // Also identify unconfirmed friends for cleanup
-                friends.filter {
-                    !it.isConfirmed && (now - it.lastRecvTs > INVITE_LIFETIME_SECONDS)
-                }
-            }
-
-        unconfirmedExpired.forEach { friend ->
-            persistence.withFriendAndMetadataLock(friend.id) { current, _ ->
-                if (current != null && !current.isConfirmed && (now - current.lastRecvTs > INVITE_LIFETIME_SECONDS)) {
-                    PersistenceAction.Delete to Unit
-                } else {
-                    PersistenceAction.None to Unit
-                }
-            }
+        persistence.withMetadataLock {
+            val (kept, expired) = pendingInvites.partition { now <= it.retainUntil() }
+            if (expired.isNotEmpty()) pendingInvites = kept
         }
     }
 

@@ -168,7 +168,7 @@ fun FriendsSheet(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        if (friend.isConfirmed) {
+                                        if (friend.isConfirmed || friend.inviteUnanswered) {
                                             friend.name
                                         } else {
                                             "${friend.name} (" + stringResource(MR.strings.pending) + ")"
@@ -189,12 +189,24 @@ fun FriendsSheet(
                                             nowSeconds = nowSec,
                                             lastPingSeconds = friendLastPing[friend.id]?.let { it / 1000L },
                                         )
-                                    Text(
-                                        peerSubtitleText(display),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    if (friend.mayNeedRepair) {
+                                    if (!friend.inviteUnanswered) {
+                                        Text(
+                                            if (friend.isConfirmed) {
+                                                peerSubtitleText(display)
+                                            } else {
+                                                stringResource(MR.strings.invite_waiting)
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    if (friend.inviteUnanswered) {
+                                        Text(
+                                            stringResource(MR.strings.invite_unanswered),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                    } else if (friend.mayNeedRepair) {
                                         Text(
                                             stringResource(MR.strings.friend_may_need_repair_warning),
                                             style = MaterialTheme.typography.bodySmall,
