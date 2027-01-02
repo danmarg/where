@@ -1,5 +1,6 @@
 package net.af0.where
 
+import android.content.Context
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -13,8 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -44,9 +44,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.core.content.pm.PackageInfoCompat
 import dev.icerock.moko.resources.compose.stringResource
 import net.af0.where.e2ee.FriendEntry
 import net.af0.where.e2ee.InvitePublicKey
@@ -325,21 +327,33 @@ fun FriendsSheet(
                 }
             }
 
-            FlowRow(
+            Column(
                 modifier = Modifier.align(Alignment.CenterHorizontally),
-                horizontalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                FooterLink(stringResource(MR.strings.privacy_policy)) {
-                    // Throws if no app can open a web link; there's nothing else to do then.
-                    runCatching { uriHandler.openUri(PRIVACY_POLICY_URL) }
+                FlowRow(horizontalArrangement = Arrangement.Center) {
+                    FooterLink(stringResource(MR.strings.privacy_policy)) {
+                        // Throws if no app can open a web link; there's nothing else to do then.
+                        runCatching { uriHandler.openUri(PRIVACY_POLICY_URL) }
+                    }
+                    FooterLink(stringResource(MR.strings.open_source_licenses)) { showAcknowledgements = true }
                 }
-                FooterLink(stringResource(MR.strings.open_source_licenses)) { showAcknowledgements = true }
+                val context = LocalContext.current
+                val version = remember(context) { installedVersion(context) }
+                SelectionContainer {
+                    Text(
+                        version,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
     }
 
     if (showAcknowledgements) {
-        AcknowledgementsDialog(onDismiss = { showAcknowledgements = false })
+        LicensesDialog(onDismiss = { showAcknowledgements = false })
     }
 
     confirmDeleteFriend?.let { friend ->
@@ -478,6 +492,15 @@ private fun FriendOverflowMenu(
     }
 }
 
+/**
+ * "2027.01.01.2 (167)". Read from the installed package rather than BuildConfig, whose version code
+ * lacks the per-ABI digit that F-Droid's split APKs add (see build.gradle.kts).
+ */
+private fun installedVersion(context: Context): String {
+    val info = context.packageManager.getPackageInfo(context.packageName, 0)
+    return "${info.versionName} (${PackageInfoCompat.getLongVersionCode(info)})"
+}
+
 @Composable
 private fun FooterLink(
     text: String,
@@ -490,64 +513,4 @@ private fun FooterLink(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
-}
-
-private data class License(val name: String, val copyright: String, val spdx: String)
-
-private val LICENSES =
-    listOf(
-        License("libsodium", "Copyright (c) 2013-2024 Frank Denis", "ISC"),
-        License(
-            "multiplatform-crypto-libsodium-bindings",
-            "Copyright (c) 2020 Ugljesa Jovanovic",
-            "Apache-2.0",
-        ),
-        License("Ktor", "Copyright (c) JetBrains s.r.o.", "Apache-2.0"),
-        License(
-            "Kotlin Coroutines / Serialization",
-            "Copyright (c) JetBrains s.r.o.",
-            "Apache-2.0",
-        ),
-        License("ZXing", "Copyright (c) 2007 Sean Owen", "Apache-2.0"),
-        License("SQLDelight", "Copyright (c) 2016 Square, Inc.", "Apache-2.0"),
-        License("MOKO Resources", "Copyright (c) 2019 IceRock Development", "Apache-2.0"),
-        License("MapLibre Native", "Copyright (c) 2021-2024 MapLibre Contributors", "BSD-2-Clause"),
-        License(
-            "Accompanist",
-            "Copyright (c) 2020 The Android Open Source Project",
-            "Apache-2.0",
-        ),
-    )
-
-@Composable
-private fun AcknowledgementsDialog(onDismiss: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(MR.strings.open_source_licenses)) },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                LICENSES.forEach { lib ->
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(lib.name, style = MaterialTheme.typography.labelMedium)
-                        Text(
-                            lib.copyright,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            lib.spdx,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(MR.strings.close)) }
-        },
-    )
 }
