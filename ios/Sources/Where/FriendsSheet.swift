@@ -255,7 +255,7 @@ private struct FriendInfoColumn: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             let pendingText = "(" + MR.strings().pending.localized() + ")"
-            let displayName: String = friend.isConfirmed ? friend.name : friend.name + " " + pendingText
+            let displayName: String = friend.isConfirmed || friend.inviteUnanswered ? friend.name : friend.name + " " + pendingText
             Text(displayName).font(.body)
             Text(friend.safetyNumber)
                 .font(.caption2)
@@ -266,10 +266,16 @@ private struct FriendInfoColumn: View {
                 lastPingSeconds: friend.lastSeenSeconds,
                 dimWindowSeconds: PeerDisplayKt.STOPPED_PIN_DIM_WINDOW_SECONDS,
             )
-            Text(peerSubtitleText(display))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            if friend.mayNeedRepair {
+            if !friend.inviteUnanswered {
+                Text(friend.isConfirmed ? peerSubtitleText(display) : MR.strings().invite_waiting.localized())
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if friend.inviteUnanswered {
+                Text(MR.strings().invite_unanswered.localized())
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            } else if friend.mayNeedRepair {
                 Text(MR.strings().friend_may_need_repair_warning.localized())
                     .font(.caption)
                     .foregroundStyle(.red)
