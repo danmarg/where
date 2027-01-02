@@ -1,12 +1,14 @@
 # SQLite mailbox store
 
-Status: proposal, not implemented. Reviewed by a fresh-context agent and the advisor (see
+Status: the store, the DynamoDB import and the configuration are implemented (migration step 1) and
+off by default; production still runs on DynamoDB. The volume, Litestream and the cutover are not
+done. Reviewed by a fresh-context agent and the advisor (see
 [Review notes](#review-notes)).
 
 ## Summary
 
 Replace the DynamoDB mailbox store with a SQLite database on a Fly volume in the server's own
-process, continuously backed up to Cloudflare R2 with Litestream. DynamoDB bills every write, so
+process, continuously backed up to S3 with Litestream. DynamoDB bills every write, so
 its cost grows with traffic: about $18/month in December 2026 and rising. SQLite on a volume costs
 a few dollars a month, and that doesn't grow with traffic until the server outgrows one machine.
 
@@ -58,9 +60,9 @@ With a local database most of that goes away (see [What gets simpler](#what-gets
 
 | | DynamoDB today | SQLite on Fly |
 |---|---|---|
-| Storage | free (~260 MB, under 25 GB) | volume at $0.15/GB-month: 2 GB is $0.30 |
+| Storage | free (~260 MB, under 25 GB) | volume at $0.15/GB-month: 3 GB is $0.45 |
 | Per request | ~$0.60/day at 150k posts/day, linear in traffic | none |
-| Backups | none (PITR is off on both tables) | Litestream to R2, see below |
+| Backups | none (PITR is off on both tables) | Litestream to S3: ~$1.50, see below |
 | Machine | 512 MB | may need 1 GB (+$2–3/month); measure first |
 
 **Litestream's cost depends on config, not traffic.** It uploads changes every `sync-interval`
@@ -69,21 +71,23 @@ With a local database most of that goes away (see [What gets simpler](#what-gets
 
 - `sync-interval: 10s`: ~260k uploads a month. This is also the backup lag
   (see [Durability](#durability)).
-- The L1 compaction level (default 30 s, another ~86k uploads a month) raised to a few minutes.
-  L2 (5 min) and L3 (1 h) add little.
+- The L1 compaction level (default 30 s, another ~86k uploads a month) raised to 5 min, with L2 at
+  1 h.
+- `l0-retention-check-interval: 5m`. Each check lists the bucket, which S3 bills like an upload, and
+  the default of 15 s would be up to ~170k a month.
 
-**Backup target: Cloudflare R2.**
-- **Free tier:** 10 GB of storage, 1M Class A operations (writes) and 10M Class B operations
-  (reads) a month, with no egress fees, so a restore is free.
-- **Fit:** it speaks the S3 API Litestream uses, and EU-jurisdiction buckets (a `.eu.` endpoint)
-  keep the data in the EU.
-- **Cost:** a second vendor account. But once DynamoDB is gone, the server needs no AWS credentials
-  at all.
-- **To verify:** R2 bills `ListObjects` as Class A, and Litestream's L0 retention check runs every
-  15 s. Measure the real monthly Class A count in the idle-infrastructure step before calling it
-  free. At worst it's a few dollars.
+**Backup target: S3, in eu-central-1.** S3 charges $0.0054 per 1,000 uploads or lists there
+(AWS price list, December 2026), so the settings above come to about **$1.50 a month**, or ~$0.60 with
+`sync-interval: 30s`. Storage (~1 GB) is a few cents, and a restore onto Fly a few cents of egress.
 
-**So is it always cheaper?** At any traffic one machine can serve, yes. It's roughly $0.30–3 a
+- **R2 was the first choice,** because its free tier (1M writes a month) would cover this. But it
+  saves only that $1.50, and costs a new vendor account with its own billing, credentials and
+  recovery, plus a new company in the privacy policy. AWS already holds this data, in this region.
+- **Fly's Tigris** needs no new account either, but it puts the backup with the same vendor as the
+  volume, so one account problem could take both.
+- It's only Litestream configuration (all three speak the S3 API), so it can change later.
+
+**So is it always cheaper?** At any traffic one machine can serve, yes. It's roughly $2–5 a
 month flat, against DynamoDB growing linearly from $18. The exceptions are a misconfigured
 Litestream (the 1 s default) and growth past one machine (see [Scaling](#scaling)), which is far
 off.
@@ -117,18 +121,19 @@ off.
 ### Schema
 
 ```sql
--- Created once, before any table, then schema_version = 1.
+-- Created once, before any table; then PRAGMA user_version = 1.
 PRAGMA auto_vacuum = INCREMENTAL;
 
 CREATE TABLE messages (
+  id         INTEGER PRIMARY KEY,  -- posting order, for messages in the same millisecond
   token      TEXT    NOT NULL,
   msg_id     TEXT    NOT NULL,
   posted_at  INTEGER NOT NULL,  -- ms
   expires_at INTEGER NOT NULL,  -- s, like DynamoDB's TTL attribute
   payload    TEXT    NOT NULL,  -- the JSON body as received (~1 KB)
-  PRIMARY KEY (token, msg_id)
-);                              -- rowid table: rows are too big for WITHOUT ROWID to pay off
-CREATE INDEX messages_by_time   ON messages (token, posted_at, msg_id);
+  UNIQUE (token, msg_id)
+);
+CREATE INDEX messages_by_time   ON messages (token, posted_at);
 CREATE INDEX messages_live      ON messages (token, expires_at);   -- depth count
 CREATE INDEX messages_by_expiry ON messages (expires_at);          -- evict
 
@@ -141,7 +146,7 @@ CREATE TABLE received_ids (
 CREATE INDEX received_ids_by_expiry ON received_ids (expires_at);
 
 CREATE TABLE store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
--- schema_version, migration_complete (see Migration)
+-- generation, initialized (see Migration)
 ```
 
 Indexes cost nothing extra here, so the delivery-order, depth and expiry indexes all stay.
@@ -166,7 +171,8 @@ change. (There's one small addition: see [Store generation](#store-generation).)
 
   Because it's one transaction, the message-before-record ordering argument and the orphaned-row
   cases in `DynamoMailboxState.post` go away.
-- **`drain`:** `SELECT ... WHERE token = ? AND expires_at > ? ORDER BY posted_at, msg_id LIMIT 50`.
+- **`drain`:** `SELECT ... WHERE token = ? AND expires_at > ? ORDER BY posted_at, id`, read until
+  there are 50 valid messages.
   It's strongly consistent, so no empty-poll cache or quiet window is needed. The
   `POLL_BASELINE_LATENCY_MS` padding stays, for the empty-response timing rule (§10.2). Malformed
   payloads are handled as today: skipped, and legacy JSON that doesn't parse is deleted.
@@ -179,7 +185,8 @@ change. (There's one small addition: see [Store generation](#store-generation).)
   DELETE FROM received_ids WHERE (token, msg_id) IN
     (SELECT token, msg_id FROM received_ids WHERE expires_at <= ?1 LIMIT 1000);  -- row values: SQLite ≥ 3.15
   ```
-  Then `PRAGMA incremental_vacuum` returns freed pages. There's no checkpoint here; Litestream owns
+  Then, once a quarter of the file is free, `PRAGMA incremental_vacuum` returns up to 1,000 pages
+  (not every time: new posts reuse free pages, and moving others is more to upload). There's no checkpoint here; Litestream owns
   that. Expiry becomes exact, instead of DynamoDB's lazy sweep, which can lag by 48 h.
 
 ### Store generation
@@ -193,18 +200,16 @@ that changes whenever the store might have lost acknowledged writes.
   stays only as a manual override.
 - **DynamoDB (as built):** a hash of the two tables' TableIds. Every DynamoDB restore creates a new
   table, so it changes with a restore and with nothing else.
-- **SQLite:** a row in the database, rotated at boot (before serving) when either
-  - the database file was missing, so the entrypoint's `litestream restore -if-db-not-exists`
-    just restored it (the entrypoint tells the server, e.g. by an env var or a flag file), or
-  - a marker file on the volume, outside the replicated database, is missing (a new volume, or a
-    database copied in by hand).
-
-  Otherwise it is kept (a restart, an auto-start), and the marker is (re)written. A value kept only
-  in the data can't work on its own, because a restore brings the old value back with the data. So
-  the step that restores must rewrite it. Rotating when in doubt is cheap (one re-PUT per kept
-  copy, a few hundred writes), while missing a rotation silently breaks friendships. What this
-  doesn't catch is a backup restored by hand over a live database, so the runbook restores only by
-  deleting the database file and restarting.
+- **SQLite (as built):** a value kept both in the database and in a file beside it on the volume,
+  `mailbox.db.generation`, which isn't backed up. At open, if the two differ or either is missing (a
+  new volume, a restore, another database copied in), a new value is written to both. Otherwise it
+  is kept (a restart, an auto-start).
+  - **The entrypoint must delete that file before it restores.** That needs no message to the
+    server, and a crash between the restore and the server's start is still noticed.
+  - Rotating when in doubt is cheap (one re-PUT per kept copy, a few hundred writes), while missing
+    a rotation silently breaks friendships. What this doesn't catch is a backup restored by hand
+    over the database with the file left in place, so the runbook restores only by deleting both
+    files and restarting.
 - **Cutover and rollback** need nothing extra: the value changes from DynamoDB's to SQLite's and
   back, and clients compare with the last value they saw.
 - **Old clients:** ignore the header.
@@ -296,7 +301,7 @@ Removed with DynamoDB:
 - the empty-poll cache (`emptyPolls`, `EMPTY_POLL_*`);
 - the throughput caps (`MAILBOX_MAX_*_UNITS`, the background `UpdateTable` loop);
 - the throttling→503 handler;
-- the AWS SDK and its credentials.
+- the AWS SDK. (Litestream keeps AWS credentials, limited to the backup bucket.)
 
 The in-memory store stays, for tests and local development.
 
@@ -331,7 +336,7 @@ The in-memory store stays, for tests and local development.
 - **Keep Fly's daily volume snapshots, with 1-day retention,** until most installs have the keep.
   They're a second recovery path if the replica turns out to be broken.
 - **Never two writers.** An accidental second machine (`fly scale count 2`, or a clone during a
-  deploy) would get its own empty volume, restore, and replicate into the same R2 path. Litestream
+  deploy) would get its own empty volume, restore, and replicate into the same backup path. Litestream
   says concurrent replication to one path can make it unrestorable, and that preventing it is the
   operator's job. So:
   - keep `max_machines_running = 1`, and use a deploy strategy that never runs two machines;
@@ -368,26 +373,25 @@ recovery is off), so a delete there is final. SQLite adds places where deleted r
    - A deleted row survives in a snapshot for up to `snapshot.interval` + `snapshot.retention`
      (24 h + 24 h by default), and in L1–L3 files for the same window.
    - `l0-retention` already defaults to 5 min; leave it.
-   - Add an R2 lifecycle rule as a backstop.
+   - Add an S3 lifecycle rule as a backstop, and leave bucket versioning off.
 3. **Fly's volume snapshots,** while kept (1 day, see Durability).
 
 The stored data is what DynamoDB holds today: opaque ciphertexts, routing tokens, msgIds and
 timestamps.
 
 **The backups aren't encrypted by us, and that's fine.** Litestream v0.5 removed client-side
-encryption ([migration guide](https://litestream.io/docs/migration/)), so R2 holds the same data
-as the server, under Cloudflare's at-rest encryption:
+encryption ([migration guide](https://litestream.io/docs/migration/)), so S3 holds the same data
+as the server, under AWS's at-rest encryption:
 - **Payloads** are end-to-end encrypted.
 - **Routing tokens** are pairwise, random-looking and rotate every epoch. The envelope hides what
   would link one token to the next.
 - **No client IPs** are stored.
 
-The spec already treats the server as untrusted (§2.1.1), and AWS holds the same data today, so
-Cloudflare seeing it adds nothing the threat model doesn't already assume. The only real change is
-retention: deleted data now survives ~48 h in backups.
+The spec already treats the server as untrusted (§2.1.1), and AWS holds the same data today. The
+only real change is retention: deleted data now survives ~48 h in backups.
 
 §2.1.1 and §10.2 get one or two sentences: backups of the server store keep deleted data for up
-to ~48 h with the backup provider. The bucket gets
+to ~48 h with the backup provider, and so does the privacy policy. The bucket gets
 its own credentials, scoped to that bucket.
 
 ### Scaling
@@ -413,7 +417,8 @@ of N machines, each with its own database and backup.
   can't start elsewhere; that's another case for the runbook.
 - **Disk full:** at ~1 KB per message, `MAX_QUEUE_DEPTH` = 10,000 and the per-token rate limits,
   an abusive client can grow the database quickly. Alert on volume usage, and size the volume with
-  headroom (2–3 GB against ~300 MB of data).
+  headroom: 3 GB. December's data takes ~600 MB (the indexes repeat the 64-character tokens), plus up
+  to 500 MB of WAL and Litestream's local files; 1.3 GB in all in a test.
 
 ## Migration
 
@@ -422,7 +427,7 @@ The live data is small (late December: 174k unread messages, ~136 MB; 1.05M dedu
 Redis → DynamoDB move did.
 
 1. **Build and test** `SqliteMailboxState` behind `MAILBOX_STORE=sqlite|dynamo` (default
-   `dynamo`).
+   `dynamo`). **Done;** see [As built](#as-built).
    - Run the `DynamoMailboxStateTest` behaviour cases against it: dedup (including the expiry
      change), expired-row replacement, queued retry with an expired dedup record, the depth cap,
      drain order, malformed payloads and acks.
@@ -431,29 +436,31 @@ Redis → DynamoDB move did.
    - Add the store generation for SQLite (see [Store generation](#store-generation)): the
      DynamoDB one and the header are already built; old clients ignore it.
 2. **Infrastructure, idle.**
-   - Create the volume, and an R2 bucket (EU jurisdiction) with a token scoped to it.
+   - Create the volume (3 GB, `fra`), and an S3 bucket in eu-central-1 with an IAM user limited to it.
    - Add Litestream to the image as the entrypoint wrapper.
    - Deploy with the store still `dynamo`.
    - Run a restore drill under a **separate bucket path**, so a drill replica can never be restored
      in place of production.
-   - Measure R2 Class A operations for a few days.
+   - Measure S3 requests for a few days. That needs a database that changes, as production's will:
+     with the store on `dynamo`, run the drill's server under synthetic load.
    - Check that the previous release's `fly.toml` (no `[mounts]`) still deploys onto the machine,
      so rollback works.
 3. **Cutover** (a `server-v*` release). It needn't wait for the transition keep (see
    [Durability](#durability)), though having it in the apps first makes a rollback heal.
-   1. **Prepare:** raise the DynamoDB read cap for the window. Scanning ~263 MB is about 33k
-      eventually consistent read units, roughly 2.5 minutes at today's 225-unit cap. The scan code
-      handles throttling.
-   2. **Copy:** on startup with `MAILBOX_STORE=sqlite` and no `migration_complete` marker, the
+   1. **Prepare:** raise the DynamoDB read cap for the window. Scanning ~263 MB is about 66k
+      strongly consistent read units (the old server's last writes may be a second old), roughly 5
+      minutes at today's 225-unit cap. The import waits out throttling.
+   2. **Copy:** on startup with `MAILBOX_STORE=sqlite` and no `initialized` marker, the
       server scans both DynamoDB tables into SQLite (decoding compact items with
-      `CompactPayload.decode`) before binding the port. It writes the marker in the final
+      `CompactPayload.decode`). It writes the marker in the final
       transaction. A scan that dies halfway leaves no marker, and the next boot clears the tables
       and starts over.
    3. **Verify:** count scanned, inserted, expired and malformed items in the process and log them.
       `describe-table`'s `ItemCount` is hours stale, so don't use it to verify.
-   4. **Watch the deploy:** check how `fly deploy` handles the port being unbound for a few minutes,
-      against the 15 s health-check grace period. If needed, serve `/health` early, or run the copy
-      as a one-off `fly machine run` against the volume first.
+   4. **During the copy** the port is bound and `/health` answers, so the deploy passes its check, but
+      mailbox requests get a 503 and clients retry. **A successful deploy therefore doesn't mean
+      that the copy worked:** watch the log for `Import finished`. If the copy fails, the process
+      exits and the next start begins it again.
    5. **Watch afterwards:** the post-rate log and 5xx, for an hour.
 4. **Keep DynamoDB untouched for two weeks.**
    - Rolling back means redeploying the **step-2 release** (DynamoDB, with the store-generation
@@ -463,11 +470,39 @@ Redis → DynamoDB move did.
      need re-pairs.
    - So rollback is for emergencies only, consistent with not supporting downgrades. A reverse
      export isn't worth building.
+   - A second cutover needs a new database: delete `mailbox.db*` first, or the server finds the old
+     one marked initialized and serves it as it was.
 5. **Clean up:** delete the tables and the `where-api-dynamodb` IAM user, remove the DynamoDB code
    and its secrets, and lower the AWS Budget to match what's left.
 
+## As built
+
+Step 1 is in `server/` (`SqliteMailboxState`, `DynamoImport`, `StartingMailboxStore`,
+`MailboxStoreConfig`). Nothing changes until `MAILBOX_STORE=sqlite` is set:
+
+| Variable | Meaning |
+|---|---|
+| `MAILBOX_STORE` | `dynamo`, `sqlite` or `memory`. Unset: DynamoDB if there are AWS credentials, else in-memory. |
+| `MAILBOX_SQLITE_PATH` | The database, default `/data/mailbox.db`. |
+| `MAILBOX_SQLITE_EXTERNAL_CHECKPOINTS` | `true` when Litestream runs: turns SQLite's own checkpoints off. |
+| `MAILBOX_SQLITE_START_EMPTY` | `true` to accept a new, empty store instead of importing. |
+
+On Fly the server refuses to start with the database off a volume, or with a new database and no AWS
+credentials to import with (unless told to start empty), so a lost volume or a missing secret can't
+silently become an empty store.
+
+Tried in the production runtime image (Alpine, 1 CPU, 512 MB) with Litestream 0.5.22 replicating to a
+local directory, and December's row counts (174k messages, 1.05M dedup records):
+- The driver's native library loads on musl.
+- Posts took 3 ms at the median and 26 ms at p99, with memory at ~330 MB, so 512 MB looks enough.
+- After a kill and a restart, the generation stayed. After losing the volume, a restore took about
+  10 s, brought every row back and changed the generation.
+
+Not tried yet: S3 itself, a Fly volume, and the import at full size against real DynamoDB.
+
 ## Decisions for the owner
 
+- **Backup target:** S3 is the recommendation (see [Cost](#cost)); R2 was the original plan.
 - **Decided:** the store-generation header (built in #516; the DynamoDB generation comes from the
   table IDs). A lost stop is restated by Keepalives rather than kept and re-PUT; a removal
   farewell is kept.
@@ -482,7 +517,7 @@ Redis → DynamoDB move did.
   `kem_commit` check still rejects the junk; the question is whether junk can push the offer past
   the 50-message GET window.
 - **`sync-interval`:** with the keep in place, the window only costs skipped-key gaps, so 10 s is
-  fine. On R2, 1 s (~2.6M writes a month) would cost about $7/month beyond the free tier.
+  fine, and 30 s would save about $1 a month once most installs have it.
 - **The unread backlog.** 174k unread messages is a lot for ~300 devices. They're probably posts
   to friends whose device stopped polling. Senders keep sending to such a friend, throttled to one
   message per 5 minutes, for 7 days until `isStale` pauses them: up to ~2,000 writes per dead

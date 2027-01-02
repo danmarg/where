@@ -22,6 +22,7 @@ dependencies {
     implementation(libs.ktor.server.status.pages)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.awssdk.dynamodb)
+    implementation(libs.sqlite.jdbc)
     implementation(libs.logback.classic)
     implementation(libs.ktor.client.core)
     implementation(libs.ktor.client.cio)

@@ -128,10 +128,10 @@ internal fun messageTtlMs(payload: JsonElement): Long {
 }
 
 /** Maximum messages retained per token. Prevents unbounded memory growth from floods. */
-private const val MAX_QUEUE_DEPTH = 10000
+internal const val MAX_QUEUE_DEPTH = 10000
 
 /** Maximum messages returned in a single poll request. */
-private const val MAX_MESSAGES_PER_POLL = MAILBOX_PAGE_LIMIT
+internal const val MAX_MESSAGES_PER_POLL = MAILBOX_PAGE_LIMIT
 
 /** Maximum POST requests per token within the rate-limit window.
  * Increased 10x to accommodate WAL retry bursts during reconnects (e.g. 20 friends x 50 retries).
@@ -279,9 +279,8 @@ interface MailboxStore : AutoCloseable {
     /**
      * This store's generation (spec §10.2 item 4): a value that changes whenever the store is
      * replaced by one that may lack acknowledged writes (a restore, a rollback, a move), and
-     * otherwise not, so clients can tell when to re-PUT their kept frames (§5.4.6). It must come
-     * from something the restore itself replaces, never a value kept in the data (a restore would
-     * bring the old value back). null: not tracked, no header.
+     * otherwise not, so clients can tell when to re-PUT their kept frames (§5.4.6). A value kept
+     * only in the data doesn't do: a restore would bring the old one back. null: not tracked, no header.
      */
     val generation: String? get() = null
 
@@ -1551,8 +1550,6 @@ private fun Result<HttpResponse>.describeFailure(): String =
  * set earlier. Blank means not configured; anything else is logged and ignored, so a typo in this
  * optional safety setting can't stop the server from starting.
  */
-internal fun throughputEnv(name: String): Long? = parseThroughputUnits(name, System.getenv(name))
-
 internal fun parseThroughputUnits(
     name: String,
     raw: String?,
@@ -1569,28 +1566,7 @@ internal fun parseThroughputUnits(
 
 fun main() {
     val port = System.getenv("PORT")?.toInt() ?: 8080
-    // DynamoDB when AWS credentials are configured; otherwise an in-memory store (local dev).
-    val mailbox =
-        System.getenv("AWS_ACCESS_KEY_ID")?.let { accessKeyId ->
-            println("Using DynamoDB store")
-            DynamoMailboxState(
-                createDynamoDbClient(
-                    accessKeyId = accessKeyId,
-                    secretAccessKey =
-                        System.getenv("AWS_SECRET_ACCESS_KEY")
-                            ?: error("AWS_SECRET_ACCESS_KEY is required when AWS_ACCESS_KEY_ID is set"),
-                    region = System.getenv("AWS_REGION") ?: error("AWS_REGION is required when AWS_ACCESS_KEY_ID is set"),
-                ),
-                compactPayloads = System.getenv("MAILBOX_COMPACT_PAYLOADS")?.toBoolean() ?: false,
-                maxReadUnits = throughputEnv("MAILBOX_MAX_READ_UNITS"),
-                maxWriteUnits = throughputEnv("MAILBOX_MAX_WRITE_UNITS"),
-            )
-        } ?: run {
-            // On Fly, a missing secret must not silently fall back to a store that loses every
-            // message on each auto-stop.
-            check(System.getenv("FLY_APP_NAME") == null) { "AWS_ACCESS_KEY_ID is required in production (FLY_APP_NAME is set)" }
-            InMemoryMailboxState().also { println("Using in-memory store") }
-        }
+    val mailbox = openMailboxStore(System.getenv())
     val healthcheckPingUrl = System.getenv("HEALTHCHECK_PING_URL")
     if (healthcheckPingUrl == null) {
         auditLog.warn("HEALTHCHECK_PING_URL not set; no external uptime monitoring configured")
@@ -1629,6 +1605,11 @@ fun Application.module(state: ServerState = ServerState()) {
                 call.respond(HttpStatusCode.InternalServerError)
             }
         }
+        // The store is still being filled (StartingMailboxStore): clients keep their outbox and retry.
+        exception<StoreNotReadyException> { call, _ ->
+            call.response.header(HttpHeaders.RetryAfter, "30")
+            call.respond(HttpStatusCode.ServiceUnavailable)
+        }
         // Without a handler, Ktor logs uncaught route exceptions as "Unhandled: METHOD - <raw path>",
         // leaking the token. Log only the redacted path and the exception type (store exception
         // messages may echo key values).
@@ -1644,7 +1625,9 @@ fun Application.module(state: ServerState = ServerState()) {
     launch(Dispatchers.Default) {
         while (isActive) {
             delay(RATE_LIMIT_WINDOW_MS)
-            withContext(state.storeDispatcher) { state.mailbox.evict() }
+            // A failed pass (e.g. SQLite's disk is full) must not end the loop; the next one retries.
+            runCatchingCooperative { withContext(state.storeDispatcher) { state.mailbox.evict() } }
+                .onFailure { auditLog.error("Eviction failed: ${it::class.simpleName}") }
         }
     }
 

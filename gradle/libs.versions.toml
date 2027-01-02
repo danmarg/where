@@ -19,6 +19,7 @@ zxing-core = "3.5.3"
 zxing-android = "4.3.0"
 testcontainers = "2.0.2"
 awssdk = "2.44.1"
+sqlite-jdbc = "3.55.0.0"
 # strictly: a transitive dependency must not move the crypto backend (docs/crypto-backend.md).
 libsodium = { strictly = "0.9.5" }
 security-crypto = "1.1.0-alpha06"
@@ -101,6 +102,9 @@ maplibre = { module = "org.maplibre.gl:android-sdk", version.ref = "maplibre" }
 
 # DynamoDB
 awssdk-dynamodb = { module = "software.amazon.awssdk:dynamodb", version.ref = "awssdk" }
+# SQLite mailbox store (server)
+sqlite-jdbc = { module = "org.xerial:sqlite-jdbc", version.ref = "sqlite-jdbc" }
+
 testcontainers-core = { module = "org.testcontainers:testcontainers", version.ref = "testcontainers" }
 
 # Logging
